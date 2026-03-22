@@ -7,7 +7,7 @@ export const DEFAULT_CONFIG: SimConfig = {
   numTrucks: 8,
   numZones: 4,
   truckSpeed: 2.5,
-  dumpDuration: 120, // 2 seconds
+  dumpDuration: 180, // 3 seconds at 60fps
   yardWidth: 720,
   yardHeight: 480,
   yardPadding: 40,

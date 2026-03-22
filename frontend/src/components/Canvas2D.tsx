@@ -81,37 +81,7 @@ const Canvas2D: React.FC = () => {
 
     // Zone backgrounds and grids removed per requirements
 
-    // Draw Peak Points Distance Line over the empty yard
-    const { metrics } = useSimulationStore.getState();
-    if (metrics.peakPoints && metrics.maxPeakDistance !== undefined && piles.length >= 2) {
-      const p1 = metrics.peakPoints[0];
-      const p2 = metrics.peakPoints[1];
-      
-      ctx.beginPath();
-      ctx.moveTo(p1.x, p1.y);
-      ctx.lineTo(p2.x, p2.y);
-      ctx.strokeStyle = '#EF4444';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([5, 5]);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      
-      ctx.beginPath();
-      ctx.arc(p1.x, p1.y, 4, 0, Math.PI * 2);
-      ctx.arc(p2.x, p2.y, 4, 0, Math.PI * 2);
-      ctx.fillStyle = '#EF4444';
-      ctx.fill();
-
-      ctx.fillStyle = '#111827';
-      ctx.font = 'bold 12px Inter';
-      ctx.textAlign = 'center';
-      
-      const scaleToMeters = 200 / DEFAULT_CONFIG.yardWidth;
-      const physicalDist = (metrics.maxPeakDistance * scaleToMeters).toFixed(1);
-      
-      ctx.fillText(`Peak Distance: ${physicalDist}m`, (p1.x + p2.x) / 2, ((p1.y + p2.y) / 2) - 8);
-      ctx.textAlign = 'left';
-    }
+    // Peak Points drawing removed per user request
 
     // Draw continuous dirt piles seamlessly merging together
     for (const pile of piles) {
@@ -119,14 +89,13 @@ const Canvas2D: React.FC = () => {
       
       ctx.save();
       ctx.beginPath();
+      ctx.fillStyle = 'rgba(139, 69, 19, 0.6)'; // SaddleBrown
       ctx.arc(pile.x, pile.y, pile.radius, 0, Math.PI * 2);
+      ctx.fill();
       
-      const grad = ctx.createRadialGradient(pile.x, pile.y, 0, pile.x, pile.y, pile.radius);
-      grad.addColorStop(0, '#8B5A2B'); // Dense center peak
-      grad.addColorStop(0.6, '#A0522D'); // Slope
-      grad.addColorStop(1, 'rgba(160, 82, 45, 0.05)'); // Smooth edge blending
-      
-      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.fillStyle = 'rgba(160, 82, 45, 0.9)'; // Sienna peak
+      ctx.arc(pile.x, pile.y, pile.radius * 0.65, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }

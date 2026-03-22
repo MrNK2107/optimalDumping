@@ -50,34 +50,7 @@ interface SimulationState {
 
 const API_BASE = 'http://localhost:8000/api';
 
-async function registerZoneWithBackend(zone: Zone, grid: GridCell[][]) {
-  try {
-    const minR = Math.min(...zone.cells.map(c => c.row));
-    const maxR = Math.max(...zone.cells.map(c => c.row));
-    const minC = Math.min(...zone.cells.map(c => c.col));
-    const maxC = Math.max(...zone.cells.map(c => c.col));
-    
-    // Create polygon defining boundaries (extend out to cover whole cells)
-    const cellW = (DEFAULT_CONFIG.yardWidth - DEFAULT_CONFIG.yardPadding * 2) / DEFAULT_CONFIG.gridCols;
-    const cellH = (DEFAULT_CONFIG.yardHeight - DEFAULT_CONFIG.yardPadding * 2) / DEFAULT_CONFIG.gridRows;
-
-    const p1 = grid[minR][minC];
-    const p3 = grid[maxR][maxC];
-    
-    const polygon = [
-      { x: p1.x - cellW/2, y: p1.y - cellH/2 },      // Top-Left
-      { x: p3.x + cellW/2, y: p1.y - cellH/2 },      // Top-Right
-      { x: p3.x + cellW/2, y: p3.y + cellH/2 },      // Bottom-Right
-      { x: p1.x - cellW/2, y: p3.y + cellH/2 }       // Bottom-Left
-    ];
-
-    await fetch(`${API_BASE}/zones`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: `zone_${zone.id}`, polygon })
-    });
-  } catch (e) { console.error('Error registering zone', e); }
-}
+// registerZoneWithBackend removed as it is legacy
 
 async function registerTruckWithBackend(truck: Truck) {
   try {
@@ -192,7 +165,12 @@ async function finishDumpAndReturn(truckId: number, zoneId: number, currentX: nu
          const newTrucks = [...state.trucks];
          const t = newTrucks.find(trk => trk.id === truckId);
          if (t) {
-            t.path = route;
+            // Valid A* Array path parsed back! Avoid sliding into the global skip behavior
+            if (route.length > 0) {
+               t.path = route;
+            } else {
+               t.path = [ep];
+            }
             t.pathIndex = 0;
             t.state = 'returning';
          }
@@ -339,59 +317,62 @@ function moveToward(truck: Truck, tx: number, ty: number, speed: number): boolea
   const dy = ty - truck.y;
   const dist = Math.sqrt(dx * dx + dy * dy);
   
-  if (dist < speed * 1.5) {
+  if (dist < 2.0) {
     truck.x = tx;
     truck.y = ty;
-    truck.vx = 0;
-    truck.vy = 0;
     return true;
   }
   
-  // Kinematic steering
   const targetAngle = Math.atan2(dy, dx);
   let angleDiff = targetAngle - truck.angle;
-  // Normalize angle between -PI and PI
   while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
   while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
   
-  // Turn rate limitation
-  const maxTurnRate = 0.15;
+  const maxTurnRate = 0.2;
   truck.angle += Math.max(-maxTurnRate, Math.min(maxTurnRate, angleDiff));
   
-  // Normalize truck angle completely
   while (truck.angle > Math.PI * 2) truck.angle -= Math.PI * 2;
   while (truck.angle < 0) truck.angle += Math.PI * 2;
 
-  // Slow down slightly if turning hard
-  const currentSpeed = speed * (1 - Math.min(Math.abs(angleDiff) / Math.PI, 0.5));
-  truck.vx = Math.cos(truck.angle) * currentSpeed;
-  truck.vy = Math.sin(truck.angle) * currentSpeed;
+  let currentSpeed = speed;
+  if (dist < 15) {
+      // Very close: throttle drastically based on angle deviation to allow spinning into the waypoint facing it perfectly
+      const severity = Math.min(Math.abs(angleDiff) / (Math.PI / 4), 1);
+      currentSpeed = speed * (1 - severity * 0.95);
+  } else {
+      const severity = Math.min(Math.abs(angleDiff) / Math.PI, 1);
+      currentSpeed = speed * (1 - severity * 0.6);
+  }
   
-  truck.x += truck.vx;
-  truck.y += truck.vy;
+  truck.x += Math.cos(truck.angle) * currentSpeed;
+  truck.y += Math.sin(truck.angle) * currentSpeed;
   return false;
 }
 
 function avoidCollisions(truck: Truck, trucks: Truck[]): { stop: boolean } {
   for (const other of trucks) {
-    if (other.id === truck.id || other.state === 'idle') continue;
+    if (other.id === truck.id) continue;
+    
+    // Ignore trucks that are fully parked and NOT physical obstacles
+    // (We now treat 'idle' trucks as solid physical bodies so traffic queues correctly behind them!)
+    
     const dx = other.x - truck.x;
     const dy = other.y - truck.y;
+    // Hard physical distance check buffer
     const d = Math.sqrt(dx * dx + dy * dy);
     
-    // Truck is physically very close
-    if (d < 28 && d > 0) {
+    if (d < 30 && d > 0) {
       const angleToOther = Math.atan2(dy, dx);
       let angleDiff = angleToOther - truck.angle;
       while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
       while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
       
-      // If the other truck is strictly IN FRONT of us (narrow 60 degree cone)
-      if (Math.abs(angleDiff) < Math.PI / 3) {
-         // Yield rules:
-         // 1. Yield to any truck currently dumping
-         // 2. Yield to lower ID trucks to prevent deadlock
-         if (other.state === 'dumping' || other.state === 'waiting' || other.id < truck.id) {
+      // 60-degree Front Cone detection.
+      if (Math.abs(angleDiff) < Math.PI / 3.0) {
+         // Priority yielding to prevent mutual deadlocks
+         if (other.state === 'dumping' || other.state === 'waiting' || other.state === 'idle' || other.id < truck.id) {
+            truck.vx = 0;
+            truck.vy = 0;
             return { stop: true };
          }
       }
@@ -437,18 +418,27 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
     let zones: Zone[] = [];
     let trucks: Truck[] = [];
     
-    // If we have a custom yard configured, use backend init
-    if (state.yardPolygon.length > 0 && state.entryPoint) {
-      try {
+    let yardPoly = state.yardPolygon;
+    let ep = state.entryPoint || ENTRY_POINT;
+    
+    if (yardPoly.length === 0) {
+        const { yardWidth, yardHeight, yardPadding } = DEFAULT_CONFIG;
+        yardPoly = [
+            { x: yardPadding, y: yardPadding },
+            { x: yardWidth - yardPadding, y: yardPadding },
+            { x: yardWidth - yardPadding, y: yardHeight - yardPadding },
+            { x: yardPadding, y: yardHeight - yardPadding }
+        ];
+    }
+    
+    try {
         const res = await fetch(`${API_BASE}/init_yard`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ polygon: state.yardPolygon, entry_point: state.entryPoint })
+          body: JSON.stringify({ polygon: yardPoly, entry_point: ep })
         });
         const data = await res.json();
         
-        // Parse zones from backend
-        // We still need to map the backend zones to our grid cells
         zones = data.zones.map((z: any) => ({
           id: z.id,
           name: z.name,
@@ -459,7 +449,6 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
           polygonPoints: z.polygon
         }));
         
-        // Very basic simple mapping of center
         zones.forEach(z => {
           if ((z as any).polygonPoints && (z as any).polygonPoints.length > 0) {
             const pts = (z as any).polygonPoints;
@@ -470,11 +459,10 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
           }
         });
         
-        // Determine which cell belongs to which zone based on center vs cell pos
         for(let r=0; r<grid.length; r++) {
             for(let c=0; c<grid[r].length; c++) {
                const cell = grid[r][c];
-               if (state.yardPolygon.length >= 3 && !pointInPolygon(cell, state.yardPolygon)) {
+               if (yardPoly.length >= 3 && !pointInPolygon(cell, yardPoly)) {
                    cell.zoneId = -1;
                    continue;
                }
@@ -490,20 +478,12 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
             }
         }
         
-        trucks = createTrucks(zones, state.entryPoint);
+        trucks = createTrucks(zones, ep);
         for(const t of trucks) {
            await registerTruckWithBackend(t);
         }
-        
-      } catch (e) { console.error('Error initializing custom yard', e); }
-    } else {
-      // Default initialization
-      zones = assignZones(grid);
-      trucks = createTrucks(zones);
-      try {
-        for (const z of zones) { await registerZoneWithBackend(z, grid); }
-        for (const t of trucks) { await registerTruckWithBackend(t); }
-      } catch(e) { console.error("Could not sync with Backend!", e) }
+    } catch (e) {
+        console.error('Error initializing yard context via Backend API', e);
     }
 
     set({
@@ -601,7 +581,6 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         case 'moving_to_dump': {
             const avoid = avoidCollisions(truck, newTrucks);
             if (avoid.stop) {
-               // Yield to traffic
                break;
             }
 
@@ -656,18 +635,17 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         case 'returning': {
           const avoid = avoidCollisions(truck, newTrucks);
           if (avoid.stop) {
-             // Yield to traffic
              break;
           }
           
           if (truck.path && truck.pathIndex < truck.path.length) {
               const nextPt = truck.path[truck.pathIndex];
-              const arrivedNode = moveToward(truck, nextPt.x, nextPt.y, effectiveSpeed * 1.2);
+              const arrivedNode = moveToward(truck, nextPt.x, nextPt.y, effectiveSpeed);
               if (arrivedNode) {
                   truck.pathIndex++;
               }
           } else {
-              const arrivedFinal = moveToward(truck, truck.targetX, truck.targetY, effectiveSpeed * 1.2);
+              const arrivedFinal = moveToward(truck, truck.targetX, truck.targetY, effectiveSpeed);
               if (arrivedFinal) {
                 truck.state = 'idle';
                 truck.path = null;
@@ -700,19 +678,24 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
     }
     const density = totalCells > 0 ? (filledCells / totalCells) * 100 : 0;
     
-    let maxPeakDistance = metrics.maxPeakDistance || 0;
-    let peakPoints = metrics.peakPoints || null;
+    let avgPeakDistance = metrics.maxPeakDistance || 0;
     
     if (newDumps > 0 && state.piles.length >= 2) {
+       let totalNearestDist = 0;
+       let count = 0;
        for (let i = 0; i < state.piles.length; i++) {
-          for (let j = i + 1; j < state.piles.length; j++) {
+          let minDist = Infinity;
+          for (let j = 0; j < state.piles.length; j++) {
+             if (i === j) continue;
              const d = distance(state.piles[i], state.piles[j]);
-             if (d > maxPeakDistance) {
-                 maxPeakDistance = d;
-                 peakPoints = [state.piles[i], state.piles[j]];
-             }
+             if (d < minDist) minDist = d;
+          }
+          if (minDist !== Infinity) {
+             totalNearestDist += minDist;
+             count++;
           }
        }
+       avgPeakDistance = count > 0 ? totalNearestDist / count : 0;
     }
 
     const newMetrics: SimMetrics = {
@@ -723,8 +706,8 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
       densityHistory: [...metrics.densityHistory, Math.round(density * 10) / 10].slice(-60),
       zoneDumps: zones.map(z => z.dumpCount),
       timeSteps: metrics.timeSteps + 1,
-      maxPeakDistance,
-      peakPoints
+      maxPeakDistance: avgPeakDistance,
+      peakPoints: null
     };
 
     set({
