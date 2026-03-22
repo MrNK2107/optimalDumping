@@ -13,6 +13,12 @@ export interface GridCell {
   zoneId: number;
 }
 
+export interface Pile {
+  x: number;
+  y: number;
+  radius: number;
+}
+
 export interface Zone {
   id: number;
   center: Point;
@@ -24,8 +30,12 @@ export type TruckState = 'idle' | 'requesting_dump' | 'moving_to_dump' | 'dumpin
 export interface Truck {
   id: number;
   label: string;
+  type: 'small' | 'large';
   x: number;
   y: number;
+  angle: number;
+  vx: number;
+  vy: number;
   targetX: number;
   targetY: number;
   speed: number;
@@ -49,6 +59,8 @@ export interface SimMetrics {
   densityHistory: number[];
   zoneDumps: number[];
   timeSteps: number;
+  maxPeakDistance?: number;
+  peakPoints?: [Point, Point] | null;
 }
 
 export interface SimConfig {

@@ -1,8 +1,8 @@
 import { create } from 'zustand';
-import { GridCell, Zone, Truck, SimMetrics, Point, TruckState } from './types';
+import { GridCell, Zone, Truck, SimMetrics, Point, TruckState, Pile } from './types';
 import { DEFAULT_CONFIG, ZONE_COLORS, ZONE_BORDER_COLORS, TRUCK_COLORS, ENTRY_POINT } from './config';
 import { playDumpSound } from './sounds';
-import { Particle, createDumpParticles, updateParticles } from './particles';
+// Removed particles
 
 interface SimulationState {
   // State
@@ -23,8 +23,9 @@ interface SimulationState {
   grid: GridCell[][];
   zones: Zone[];
   trucks: Truck[];
+  piles: Pile[];
   metrics: SimMetrics;
-  particles: Particle[];
+  // Removed particles
   currentZoneIndex: number; // which zone is being filled
 
   // Actions
@@ -80,17 +81,18 @@ async function registerZoneWithBackend(zone: Zone, grid: GridCell[][]) {
 
 async function registerTruckWithBackend(truck: Truck) {
   try {
+    const isSmall = truck.type === 'small';
     await fetch(`${API_BASE}/trucks`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         id: truck.id.toString(),
-        type: 'large',
-        payload_capacity: 100,
-        turn_radius: 5,
-        width: 4,
-        length: 8,
-        dump_radius: Math.max((DEFAULT_CONFIG.yardWidth / DEFAULT_CONFIG.gridCols) * 0.5, 4), // 1/2 grid size safely
+        type: truck.type,
+        payload_capacity: isSmall ? 50 : 100,
+        turn_radius: isSmall ? 3 : 6,
+        width: isSmall ? 3 : 5,
+        length: isSmall ? 6 : 9,
+        dump_radius: Math.max((DEFAULT_CONFIG.yardWidth / DEFAULT_CONFIG.gridCols) * (isSmall ? 0.3 : 0.6), 4),
         position: { x: truck.x, y: truck.y },
         status: 'IDLE'
       })
@@ -286,8 +288,12 @@ function createTrucks(zones: Zone[], ePoint: Point = ENTRY_POINT): Truck[] {
     trucks.push({
       id: i,
       label: `TRK-${String(i + 1).padStart(2, '0')}`,
+      type: Math.random() > 0.5 ? 'large' : 'small',
       x: ePoint.x,
       y: ePoint.y + (i - DEFAULT_CONFIG.numTrucks / 2) * 18,
+      angle: 0,
+      vx: 0,
+      vy: 0,
       targetX: ePoint.x,
       targetY: ePoint.y,
       speed: DEFAULT_CONFIG.truckSpeed + (Math.random() - 0.5) * 0.5,
@@ -332,31 +338,66 @@ function moveToward(truck: Truck, tx: number, ty: number, speed: number): boolea
   const dx = tx - truck.x;
   const dy = ty - truck.y;
   const dist = Math.sqrt(dx * dx + dy * dy);
-  if (dist < speed) {
+  
+  if (dist < speed * 1.5) {
     truck.x = tx;
     truck.y = ty;
+    truck.vx = 0;
+    truck.vy = 0;
     return true;
   }
-  truck.x += (dx / dist) * speed;
-  truck.y += (dy / dist) * speed;
+  
+  // Kinematic steering
+  const targetAngle = Math.atan2(dy, dx);
+  let angleDiff = targetAngle - truck.angle;
+  // Normalize angle between -PI and PI
+  while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+  while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+  
+  // Turn rate limitation
+  const maxTurnRate = 0.15;
+  truck.angle += Math.max(-maxTurnRate, Math.min(maxTurnRate, angleDiff));
+  
+  // Normalize truck angle completely
+  while (truck.angle > Math.PI * 2) truck.angle -= Math.PI * 2;
+  while (truck.angle < 0) truck.angle += Math.PI * 2;
+
+  // Slow down slightly if turning hard
+  const currentSpeed = speed * (1 - Math.min(Math.abs(angleDiff) / Math.PI, 0.5));
+  truck.vx = Math.cos(truck.angle) * currentSpeed;
+  truck.vy = Math.sin(truck.angle) * currentSpeed;
+  
+  truck.x += truck.vx;
+  truck.y += truck.vy;
   return false;
 }
 
-function avoidCollisions(truck: Truck, trucks: Truck[]): { vx: number; vy: number } {
-  let avoidX = 0;
-  let avoidY = 0;
+function avoidCollisions(truck: Truck, trucks: Truck[]): { stop: boolean } {
   for (const other of trucks) {
     if (other.id === truck.id || other.state === 'idle') continue;
-    const dx = truck.x - other.x;
-    const dy = truck.y - other.y;
+    const dx = other.x - truck.x;
+    const dy = other.y - truck.y;
     const d = Math.sqrt(dx * dx + dy * dy);
-    if (d < 30 && d > 0) {
-      const force = (30 - d) / 30;
-      avoidX += (dx / d) * force * 1.5;
-      avoidY += (dy / d) * force * 1.5;
+    
+    // Truck is physically very close
+    if (d < 28 && d > 0) {
+      const angleToOther = Math.atan2(dy, dx);
+      let angleDiff = angleToOther - truck.angle;
+      while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+      while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+      
+      // If the other truck is strictly IN FRONT of us (narrow 60 degree cone)
+      if (Math.abs(angleDiff) < Math.PI / 3) {
+         // Yield rules:
+         // 1. Yield to any truck currently dumping
+         // 2. Yield to lower ID trucks to prevent deadlock
+         if (other.state === 'dumping' || other.state === 'waiting' || other.id < truck.id) {
+            return { stop: true };
+         }
+      }
     }
   }
-  return { vx: avoidX, vy: avoidY };
+  return { stop: false };
 }
 
 export const useSimulationStore = create<SimulationState>((set, get) => ({
@@ -368,7 +409,8 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
   grid: [],
   zones: [],
   trucks: [],
-  particles: [],
+  piles: [],
+  // Removed particles
   currentZoneIndex: 0,
   
   isDrawing: false,
@@ -384,6 +426,8 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
     densityHistory: [],
     zoneDumps: [],
     timeSteps: 0,
+    maxPeakDistance: 0,
+    peakPoints: null,
   },
 
   init: async () => {
@@ -463,10 +507,8 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
     }
 
     set({
-      grid,
-      zones,
       trucks,
-      particles: [],
+      piles: [],
       currentZoneIndex: 0,
       tick: 0,
       running: false,
@@ -478,6 +520,8 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         densityHistory: [0],
         zoneDumps: zones.map(() => 0),
         timeSteps: 0,
+        maxPeakDistance: 0,
+        peakPoints: null,
       },
     });
   },
@@ -500,6 +544,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
     running: false,
     trucks: [],
     zones: [],
+    piles: [],
     grid: createGrid() // empty grid to start
   }),
   
@@ -527,11 +572,10 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
     const state = get();
     if (!state.running) return;
 
-    const { grid, zones, trucks, metrics, speed, particles, currentZoneIndex } = state;
+    const { grid, zones, trucks, metrics, speed, currentZoneIndex } = state;
     const newTrucks = trucks.map(t => ({ ...t }));
     let newDumps = 0;
     let missedThisStep = 0;
-    let newParticles = updateParticles([...particles]);
     let zoneIdx = currentZoneIndex;
 
     const activeZone = zones[zoneIdx];
@@ -556,9 +600,9 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
 
         case 'moving_to_dump': {
             const avoid = avoidCollisions(truck, newTrucks);
-            if (Math.abs(avoid.vx) > 0 || Math.abs(avoid.vy) > 0) {
-              truck.x += avoid.vx * 0.8;
-              truck.y += avoid.vy * 0.8;
+            if (avoid.stop) {
+               // Yield to traffic
+               break;
             }
 
             // Follow Backend A* Path
@@ -582,17 +626,18 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         case 'dumping': {
           truck.dumpTimer -= speed;
           if (truck.dumpTimer <= 0) {
-            if (truck.targetCell) {
-              const cell = grid[truck.targetCell.row][truck.targetCell.col];
-              cell.height = Math.min(cell.height + 1, 5);
-              if (cell.height >= 3) cell.filled = true;
-              truck.dumpCount++;
-              newDumps++;
+            const isSmall = truck.type === 'small';
+            const radius = Math.max((DEFAULT_CONFIG.yardWidth / DEFAULT_CONFIG.gridCols) * (isSmall ? 0.3 : 0.6), 4);
+            state.piles.push({ x: truck.targetX, y: truck.targetY, radius });
+            
+            truck.dumpCount++;
+            newDumps++;
+            if (zones[truck.assignedZone]) {
               zones[truck.assignedZone].dumpCount++;
-              
-              newParticles.push(...createDumpParticles(truck.x, truck.y));
-              playDumpSound();
             }
+            
+            playDumpSound();
+            
             truck.state = 'requesting_return';
             const ep = state.entryPoint || ENTRY_POINT;
             truck.targetX = ep.x;
@@ -610,15 +655,24 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
 
         case 'returning': {
           const avoid = avoidCollisions(truck, newTrucks);
-          if (Math.abs(avoid.vx) > 0 || Math.abs(avoid.vy) > 0) {
-            truck.x += avoid.vx * 0.5;
-            truck.y += avoid.vy * 0.5;
+          if (avoid.stop) {
+             // Yield to traffic
+             break;
           }
-          const arrived = moveToward(truck, truck.targetX, truck.targetY, effectiveSpeed * 1.2);
-          if (arrived) {
-            truck.state = 'idle';
-            truck.path = null;
-            truck.pathIndex = 0;
+          
+          if (truck.path && truck.pathIndex < truck.path.length) {
+              const nextPt = truck.path[truck.pathIndex];
+              const arrivedNode = moveToward(truck, nextPt.x, nextPt.y, effectiveSpeed * 1.2);
+              if (arrivedNode) {
+                  truck.pathIndex++;
+              }
+          } else {
+              const arrivedFinal = moveToward(truck, truck.targetX, truck.targetY, effectiveSpeed * 1.2);
+              if (arrivedFinal) {
+                truck.state = 'idle';
+                truck.path = null;
+                truck.pathIndex = 0;
+              }
           }
           break;
         }
@@ -633,9 +687,34 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
       }
     }
 
-    const totalCells = grid.flat().length;
-    const filledCells = grid.flat().filter(c => c.height > 0).length;
+    let totalCells = 0;
+    let filledCells = 0;
+    for (const row of grid) {
+       for (const cell of row) {
+          if (cell.zoneId !== -1) {
+             totalCells++;
+             const isFilled = state.piles.some(p => distance(p, cell) <= p.radius);
+             if (isFilled) filledCells++;
+          }
+       }
+    }
     const density = totalCells > 0 ? (filledCells / totalCells) * 100 : 0;
+    
+    let maxPeakDistance = metrics.maxPeakDistance || 0;
+    let peakPoints = metrics.peakPoints || null;
+    
+    if (newDumps > 0 && state.piles.length >= 2) {
+       for (let i = 0; i < state.piles.length; i++) {
+          for (let j = i + 1; j < state.piles.length; j++) {
+             const d = distance(state.piles[i], state.piles[j]);
+             if (d > maxPeakDistance) {
+                 maxPeakDistance = d;
+                 peakPoints = [state.piles[i], state.piles[j]];
+             }
+          }
+       }
+    }
+
     const newMetrics: SimMetrics = {
       totalDumps: metrics.totalDumps + newDumps,
       missedDumps: metrics.missedDumps + missedThisStep,
@@ -644,6 +723,8 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
       densityHistory: [...metrics.densityHistory, Math.round(density * 10) / 10].slice(-60),
       zoneDumps: zones.map(z => z.dumpCount),
       timeSteps: metrics.timeSteps + 1,
+      maxPeakDistance,
+      peakPoints
     };
 
     set({
@@ -651,7 +732,6 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
       grid: [...grid],
       metrics: newMetrics,
       tick: state.tick + 1,
-      particles: newParticles,
       currentZoneIndex: zoneIdx,
     });
   },

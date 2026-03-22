@@ -1,19 +1,19 @@
 import React from 'react';
 import { useSimulationStore } from '@/simulation/store';
-import { Line, Bar } from 'react-chartjs-2';
+import { DEFAULT_CONFIG } from '@/simulation/config';
+import { Line } from 'react-chartjs-2';
 import {
   Chart as ChartJS,
   CategoryScale,
   LinearScale,
   PointElement,
   LineElement,
-  BarElement,
   Title,
   Tooltip,
   Filler,
 } from 'chart.js';
 
-ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, Title, Tooltip, Filler);
+ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Filler);
 
 const KpiCard: React.FC<{ label: string; value: string | number; accent?: boolean }> = ({ label, value, accent }) => (
   <div className="panel-card p-3">
@@ -23,7 +23,7 @@ const KpiCard: React.FC<{ label: string; value: string | number; accent?: boolea
 );
 
 const MetricsPanel: React.FC = () => {
-  const { metrics, trucks, zones } = useSimulationStore();
+  const { metrics, trucks } = useSimulationStore();
 
   const activeTrucks = trucks.filter(t => t.state !== 'idle').length;
 
@@ -39,23 +39,6 @@ const MetricsPanel: React.FC = () => {
         tension: 0.4,
         pointRadius: 0,
         borderWidth: 2,
-      },
-    ],
-  };
-
-  const zoneChartData = {
-    labels: zones.map((_, i) => `Z${i + 1}`),
-    datasets: [
-      {
-        label: 'Dumps',
-        data: metrics.zoneDumps,
-        backgroundColor: [
-          'hsla(48, 96%, 53%, 0.7)',
-          'hsla(160, 84%, 39%, 0.7)',
-          'hsla(199, 89%, 48%, 0.7)',
-          'hsla(280, 67%, 55%, 0.7)',
-        ],
-        borderRadius: 4,
       },
     ],
   };
@@ -77,23 +60,6 @@ const MetricsPanel: React.FC = () => {
     },
   };
 
-  const barOptions = {
-    responsive: true,
-    maintainAspectRatio: false,
-    plugins: { tooltip: { enabled: true }, title: { display: false } },
-    scales: {
-      x: {
-        grid: { display: false },
-        ticks: { font: { size: 10, family: 'JetBrains Mono' }, color: '#9CA3AF' },
-      },
-      y: {
-        beginAtZero: true,
-        grid: { color: '#F3F4F6' },
-        ticks: { font: { size: 9, family: 'JetBrains Mono' }, color: '#9CA3AF' },
-      },
-    },
-  };
-
   return (
     <div className="w-80 border-l border-border bg-card flex flex-col overflow-y-auto">
       <div className="p-3 border-b border-border">
@@ -102,7 +68,7 @@ const MetricsPanel: React.FC = () => {
 
       <div className="p-3 grid grid-cols-2 gap-2">
         <KpiCard label="Total Dumps" value={metrics.totalDumps} accent />
-        <KpiCard label="Missed" value={metrics.missedDumps} />
+        <KpiCard label="Peak Dist" value={`${metrics.maxPeakDistance ? (metrics.maxPeakDistance * (200 / DEFAULT_CONFIG.yardWidth)).toFixed(1) : 0}m`} />
         <KpiCard label="Density" value={`${metrics.packingDensity}%`} accent />
         <KpiCard label="Active" value={`${activeTrucks}/${trucks.length}`} />
       </div>
@@ -111,13 +77,6 @@ const MetricsPanel: React.FC = () => {
         <div className="text-xs font-semibold text-muted-foreground tracking-widest uppercase mb-2">Density Trend</div>
         <div className="panel-card p-2" style={{ height: 120 }}>
           <Line data={densityChartData} options={chartOptions as any} />
-        </div>
-      </div>
-
-      <div className="px-3 pb-2">
-        <div className="text-xs font-semibold text-muted-foreground tracking-widest uppercase mb-2">Zone Usage</div>
-        <div className="panel-card p-2" style={{ height: 120 }}>
-          <Bar data={zoneChartData} options={barOptions as any} />
         </div>
       </div>
 

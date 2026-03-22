@@ -10,7 +10,7 @@ class AStarPathfinder:
         
     def add_obstacle(self, cx: float, cy: float, radius: float):
         """Adds a circular obstacle (e.g., a dumped pile or another truck) to the grid map."""
-        radius += self.grid_size * 2 # Add buffer for safety
+        radius += self.grid_size * 0.5 # Minimal buffer for tight packing
         steps = int(math.ceil(radius / self.grid_size))
         grid_cx, grid_cy = self._to_grid(cx, cy)
         
@@ -126,3 +126,17 @@ class AStarPathfinder:
                         return neighbor
             radius += 1
         return node
+
+    def get_reachable_nodes(self, start: Tuple[float, float]) -> Set[Tuple[int, int]]:
+        start_node = self._to_grid(*start)
+        if start_node in self.obstacles:
+            start_node = self._find_nearest_free_node(start_node)
+        visited = {start_node}
+        frontier = [start_node]
+        while frontier:
+            current = frontier.pop() # DFS
+            for nxt in self.get_neighbors(current):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    frontier.append(nxt)
+        return visited

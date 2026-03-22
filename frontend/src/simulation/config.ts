@@ -7,28 +7,28 @@ export const DEFAULT_CONFIG: SimConfig = {
   numTrucks: 8,
   numZones: 4,
   truckSpeed: 2.5,
-  dumpDuration: 30,
+  dumpDuration: 120, // 2 seconds
   yardWidth: 720,
   yardHeight: 480,
   yardPadding: 40,
 };
 
 export const ZONE_COLORS = [
-  'hsla(48, 96%, 53%, 0.15)',
-  'hsla(160, 84%, 39%, 0.15)',
-  'hsla(199, 89%, 48%, 0.15)',
-  'hsla(280, 67%, 55%, 0.15)',
-  'hsla(20, 90%, 50%, 0.15)',
-  'hsla(340, 80%, 50%, 0.15)',
+  'hsla(48, 96%, 53%, 0.35)',
+  'hsla(160, 84%, 39%, 0.35)',
+  'hsla(199, 89%, 48%, 0.35)',
+  'hsla(280, 67%, 55%, 0.35)',
+  'hsla(20, 90%, 50%, 0.35)',
+  'hsla(340, 80%, 50%, 0.35)',
 ];
 
 export const ZONE_BORDER_COLORS = [
-  'hsla(48, 96%, 53%, 0.6)',
-  'hsla(160, 84%, 39%, 0.6)',
-  'hsla(199, 89%, 48%, 0.6)',
-  'hsla(280, 67%, 55%, 0.6)',
-  'hsla(20, 90%, 50%, 0.6)',
-  'hsla(340, 80%, 50%, 0.6)',
+  'hsla(48, 96%, 53%, 0.9)',
+  'hsla(160, 84%, 39%, 0.9)',
+  'hsla(199, 89%, 48%, 0.9)',
+  'hsla(280, 67%, 55%, 0.9)',
+  'hsla(20, 90%, 50%, 0.9)',
+  'hsla(340, 80%, 50%, 0.9)',
 ];
 
 export const TRUCK_COLORS = [

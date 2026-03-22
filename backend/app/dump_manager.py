@@ -89,18 +89,18 @@ class DumpManager:
     def __init__(self):
         self.zones: Dict[str, DumpZone] = {}
         self.trucks: Dict[str, Truck] = {}
-        self.global_pathfinder = AStarPathfinder(grid_size=5.0)
+        self.global_pathfinder = AStarPathfinder(grid_size=3.0)
         self.yard_polygon = None
         self.entry_point = None
-        self.global_pile_counts: Dict[Tuple[float, float], int] = {}
+        self.piles_data: List[dict] = []
 
     def reset(self):
         self.zones.clear()
         self.trucks.clear()
-        self.global_pathfinder = AStarPathfinder(grid_size=5.0)
+        self.global_pathfinder = AStarPathfinder(grid_size=3.0)
         self.yard_polygon = None
         self.entry_point = None
-        self.global_pile_counts.clear()
+        self.piles_data.clear()
 
     def init_yard(self, polygon_coords: List[PydanticPoint], entry_point: PydanticPoint) -> List[dict]:
         main_poly = Polygon([(p.x, p.y) for p in polygon_coords])
@@ -140,8 +140,8 @@ class DumpManager:
         
         zones_out = []
         colors = [
-            'hsla(48, 96%, 53%, 0.15)', 'hsla(160, 84%, 39%, 0.15)', 'hsla(199, 89%, 48%, 0.15)', 
-            'hsla(280, 67%, 55%, 0.15)', 'hsla(20, 90%, 50%, 0.15)', 'hsla(340, 80%, 50%, 0.15)'
+            'hsla(48, 96%, 53%, 0.35)', 'hsla(160, 84%, 39%, 0.35)', 'hsla(199, 89%, 48%, 0.35)', 
+            'hsla(280, 67%, 55%, 0.35)', 'hsla(20, 90%, 50%, 0.35)', 'hsla(340, 80%, 50%, 0.35)'
         ]
         
         for i, poly in enumerate(raw_zones):
@@ -173,32 +173,18 @@ class DumpManager:
         if not self.yard_polygon or not self.entry_point:
             return None
             
-        grid_rows, grid_cols = 20, 30
-        yard_padding = 40
-        yard_width = 720
-        yard_height = 480
-        cell_w = (yard_width - 2 * yard_padding) / grid_cols
-        cell_h = (yard_height - 2 * yard_padding) / grid_rows
-        
-        candidates = []
-        
-        # Determine furthest point to anchor the sweeping direction
-        furthest_pt = max(self.yard_polygon.exterior.coords, key=lambda c: math.hypot(c[0]-self.entry_point.x, c[1]-self.entry_point.y))
-        
-        for r in range(grid_rows):
-            for c in range(grid_cols):
-                cx = yard_padding + c * cell_w + cell_w / 2
-                cy = yard_padding + r * cell_h + cell_h / 2
-                p = Point(cx, cy)
-                
-                if self.yard_polygon.contains(p):
-                    count = self.global_pile_counts.get((cx, cy), 0)
-                    if count < 3:
-                        candidates.append((cx, cy))
-            
-        if not candidates:
+        safe_area = self.yard_polygon.buffer(-dump_radius * 0.8) # Allow deep edge packing
+        if safe_area.is_empty:
             return None
             
+        bounds = safe_area.bounds
+        if not bounds: return None
+        minx, miny, maxx, maxy = bounds
+        
+        candidates = []
+        step = max(3.0, float(dump_radius) * 0.75)
+        
+        furthest_pt = max(self.yard_polygon.exterior.coords, key=lambda c: math.hypot(c[0]-self.entry_point.x, c[1]-self.entry_point.y))
         vec_x = furthest_pt[0] - self.entry_point.x
         vec_y = furthest_pt[1] - self.entry_point.y
         length = math.hypot(vec_x, vec_y)
@@ -208,21 +194,49 @@ class DumpManager:
         dir_x, dir_y = vec_x / length, vec_y / length
         ortho_x, ortho_y = -dir_y, dir_x
         
+        # Dense continuous sampling to achieve staffing operation density
+        # Supports mixed fleet by actively checking dynamic dump_radius
+        reachable_grids = self.global_pathfinder.get_reachable_nodes((self.entry_point.x, self.entry_point.y))
+
+        x = minx
+        while x <= maxx:
+            y = miny
+            while y <= maxy:
+                p = Point(x, y)
+                if safe_area.contains(p):
+                    gx, gy = self.global_pathfinder._to_grid(x, y)
+                    if (gx, gy) not in reachable_grids:
+                        y += step
+                        continue
+
+                    overlap = False
+                    for pd in self.piles_data:
+                        # Tighter overlaps (0.70) massively decreases gaps and increases raw block density globally 
+                        if math.hypot(pd['x'] - x, pd['y'] - y) < (dump_radius + pd['radius']) * 0.70:
+                            # Immediately block overlap since 1 truck = 1 pile now
+                            overlap = True
+                            break
+                    if not overlap:
+                        candidates.append((x, y))
+                y += step
+            x += step
+            
+        if not candidates:
+            return None
+        
         def score(pt):
-            px = pt[0] - self.entry_point.x
-            py = pt[1] - self.entry_point.y
-            depth = px * dir_x + py * dir_y
+            # Radial Fill Pattern: Absolute distance from entry point
+            dist_from_entry = math.hypot(pt[0] - self.entry_point.x, pt[1] - self.entry_point.y)
+            # Find contiguous points to prevent micro-gaps
+            dist_to_nearest = min((math.hypot(pt[0] - pd['x'], pt[1] - pd['y']) for pd in self.piles_data), default=0)
             
-            layer_thickness = cell_w * 1.5
-            layer_idx = round(depth / layer_thickness)
-            sweep = px * ortho_x + py * ortho_y
-            
-            count = self.global_pile_counts.get(pt, 0)
-            
-            return (layer_idx, -sweep, count)
+            # Dominant weight on radial depth fills farthest edges entirely before creeping towards entry
+            return dist_from_entry * 100.0 - dist_to_nearest
 
         best_point = max(candidates, key=score)
-        self.global_pile_counts[best_point] = self.global_pile_counts.get(best_point, 0) + 1
+        
+        # Register intention to prevent overlapping dispatches
+        self.piles_data.append({'x': best_point[0], 'y': best_point[1], 'radius': dump_radius, 'status': 'reserved'})
         return best_point
 
     def assign_truck_to_zone(self, truck_id: str, zone_name: str) -> Optional[Tuple[PydanticPoint, List[PydanticPoint]]]:
@@ -274,8 +288,12 @@ class DumpManager:
             if truck.assigned_spot:
                 spot = (truck.assigned_spot.x, truck.assigned_spot.y)
                 # Adding obstacle for the newly dumped pile so subsequent paths route around it.
-                # Only block if it is fully loaded (3 trucks assigned to it)
-                if self.global_pile_counts.get(spot, 0) >= 3:
-                    self.global_pathfinder.add_obstacle(spot[0], spot[1], truck.dump_radius)
+                # Only block if it hasn't been blocked yet
+                for pd in self.piles_data:
+                    if pd['x'] == spot[0] and pd['y'] == spot[1]:
+                        if pd.get('status') != 'completed':
+                            pd['status'] = 'completed'
+                            self.global_pathfinder.add_obstacle(spot[0], spot[1], truck.dump_radius)
+                        break
             truck.status = "IDLE"
             truck.assigned_spot = None
