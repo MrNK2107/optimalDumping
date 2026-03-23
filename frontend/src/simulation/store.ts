@@ -49,6 +49,8 @@ interface SimulationState {
 }
 
 const API_BASE = 'http://localhost:8000/api';
+const DEMO_LOOP_MODE = true;
+const DEMO_MIN_SPACING = 26;
 
 // registerZoneWithBackend removed as it is legacy
 
@@ -266,7 +268,7 @@ function createTrucks(zones: Zone[], ePoint: Point = ENTRY_POINT): Truck[] {
     trucks.push({
       id: i,
       label: `TRK-${String(i + 1).padStart(2, '0')}`,
-      type: Math.random() > 0.5 ? 'large' : 'small',
+      type: DEMO_LOOP_MODE ? (i % 2 === 0 ? 'large' : 'small') : (Math.random() > 0.5 ? 'large' : 'small'),
       x: ePoint.x,
       y: ePoint.y + (i - DEFAULT_CONFIG.numTrucks / 2) * 18,
       angle: 0,
@@ -274,7 +276,7 @@ function createTrucks(zones: Zone[], ePoint: Point = ENTRY_POINT): Truck[] {
       vy: 0,
       targetX: ePoint.x,
       targetY: ePoint.y,
-      speed: DEFAULT_CONFIG.truckSpeed + (Math.random() - 0.5) * 0.5,
+      speed: DEMO_LOOP_MODE ? DEFAULT_CONFIG.truckSpeed * 0.95 : DEFAULT_CONFIG.truckSpeed + (Math.random() - 0.5) * 0.5,
       state: 'idle',
       assignedZone: zoneId,
       dumpCount: 0,
@@ -310,6 +312,129 @@ function pointInPolygon(point: Point, vs: Point[]): boolean {
 
 function distance(a: Point, b: Point): number {
   return Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2);
+}
+
+function moveTowardDirect(truck: Truck, tx: number, ty: number, speed: number): boolean {
+  const dx = tx - truck.x;
+  const dy = ty - truck.y;
+  const dist = Math.sqrt(dx * dx + dy * dy);
+
+  if (dist <= Math.max(2, speed + 0.5)) {
+    truck.x = tx;
+    truck.y = ty;
+    truck.angle = Math.atan2(dy, dx) || truck.angle;
+    return true;
+  }
+
+  truck.angle = Math.atan2(dy, dx);
+  const step = Math.min(speed, dist);
+  truck.x += (dx / dist) * step;
+  truck.y += (dy / dist) * step;
+  return false;
+}
+
+function getDemoDumpRadius(truck: Truck): number {
+  const isSmall = truck.type === 'small';
+  return Math.max((DEFAULT_CONFIG.yardWidth / DEFAULT_CONFIG.gridCols) * (isSmall ? 0.3 : 0.6), 4);
+}
+
+function isSpotAvailableForDemo(
+  x: number,
+  y: number,
+  radius: number,
+  piles: Pile[],
+  trucks: Truck[],
+  selfId: number,
+): boolean {
+  // Prevent reusing existing dump points.
+  for (const p of piles) {
+    const d = Math.hypot(p.x - x, p.y - y);
+    if (d < (radius + p.radius) * 0.92) {
+      return false;
+    }
+  }
+
+  // Prevent assigning points already targeted by other trucks this cycle.
+  for (const t of trucks) {
+    if (t.id === selfId) continue;
+    if (t.state === 'moving_to_dump' || t.state === 'dumping' || t.state === 'requesting_return') {
+      const d = Math.hypot(t.targetX - x, t.targetY - y);
+      if (d < Math.max(DEMO_MIN_SPACING, radius * 1.4)) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+function getDemoDumpTarget(
+  truck: Truck,
+  zones: Zone[],
+  piles: Pile[],
+  trucks: Truck[],
+  yardPoly: Point[],
+): Point {
+  const minX = DEFAULT_CONFIG.yardPadding + 20;
+  const maxX = DEFAULT_CONFIG.yardWidth - DEFAULT_CONFIG.yardPadding - 20;
+  const minY = DEFAULT_CONFIG.yardPadding + 24;
+  const maxY = DEFAULT_CONFIG.yardHeight - DEFAULT_CONFIG.yardPadding - 24;
+
+  const radius = getDemoDumpRadius(truck);
+  const xStep = Math.max(10, Math.floor(radius * 1.15));
+  const yStep = Math.max(10, Math.floor(radius * 1.1));
+
+  const laneCount = Math.max(1, DEFAULT_CONFIG.numTrucks);
+  const laneStep = laneCount > 1 ? (maxY - minY) / (laneCount - 1) : 0;
+  const laneY = minY + laneStep * truck.id;
+
+  const activePoly = yardPoly.length >= 3
+    ? yardPoly
+    : [
+        { x: DEFAULT_CONFIG.yardPadding, y: DEFAULT_CONFIG.yardPadding },
+        { x: DEFAULT_CONFIG.yardWidth - DEFAULT_CONFIG.yardPadding, y: DEFAULT_CONFIG.yardPadding },
+        { x: DEFAULT_CONFIG.yardWidth - DEFAULT_CONFIG.yardPadding, y: DEFAULT_CONFIG.yardHeight - DEFAULT_CONFIG.yardPadding },
+        { x: DEFAULT_CONFIG.yardPadding, y: DEFAULT_CONFIG.yardHeight - DEFAULT_CONFIG.yardPadding },
+      ];
+
+  // Far-end-first candidate search: fill from the back wall toward entry.
+  const yOffsets: number[] = [0];
+  for (let k = 1; k <= 12; k++) {
+    yOffsets.push(k * yStep, -k * yStep);
+  }
+
+  for (let x = maxX; x >= minX; x -= xStep) {
+    for (const dy of yOffsets) {
+      const y = laneY + dy;
+      if (y < minY || y > maxY) continue;
+      if (!pointInPolygon({ x, y }, activePoly)) continue;
+      if (isSpotAvailableForDemo(x, y, radius, piles, trucks, truck.id)) {
+        return { x, y };
+      }
+    }
+  }
+
+  // Last-resort fallback (still deterministic) if area is saturated.
+  const fallbackX = Math.max(minX, maxX - (truck.dumpCount % 20) * xStep);
+  const fallbackY = Math.max(minY, Math.min(maxY, laneY));
+
+  return {
+    x: fallbackX,
+    y: fallbackY,
+  };
+}
+
+function shouldYieldInDemo(truck: Truck, trucks: Truck[]): boolean {
+  for (const other of trucks) {
+    if (other.id === truck.id) continue;
+    const dx = other.x - truck.x;
+    const dy = other.y - truck.y;
+    const d = Math.hypot(dx, dy);
+    if (d < DEMO_MIN_SPACING && other.id < truck.id) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function moveToward(truck: Truck, tx: number, ty: number, speed: number): boolean {
@@ -432,13 +557,17 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
     }
     
     try {
+      if (DEMO_LOOP_MODE) {
+        zones = assignZones(grid);
+        trucks = createTrucks(zones, ep);
+      } else {
         const res = await fetch(`${API_BASE}/init_yard`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ polygon: yardPoly, entry_point: ep })
         });
         const data = await res.json();
-        
+
         zones = data.zones.map((z: any) => ({
           id: z.id,
           name: z.name,
@@ -448,7 +577,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
           dumpCount: 0,
           polygonPoints: z.polygon
         }));
-        
+
         zones.forEach(z => {
           if ((z as any).polygonPoints && (z as any).polygonPoints.length > 0) {
             const pts = (z as any).polygonPoints;
@@ -458,35 +587,44 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
             };
           }
         });
-        
-        for(let r=0; r<grid.length; r++) {
-            for(let c=0; c<grid[r].length; c++) {
-               const cell = grid[r][c];
-               if (yardPoly.length >= 3 && !pointInPolygon(cell, yardPoly)) {
-                   cell.zoneId = -1;
-                   continue;
-               }
 
-               let bestZone = -1;
-               let minDist = Infinity;
-               for (let z=0; z<zones.length; z++) {
-                   const d = distance(cell, zones[z].center);
-                   if (d < minDist) { minDist = d; bestZone = z; }
-               }
-               cell.zoneId = bestZone;
-               if (bestZone >= 0) zones[bestZone].cells.push(cell);
+        for(let r=0; r<grid.length; r++) {
+          for(let c=0; c<grid[r].length; c++) {
+            const cell = grid[r][c];
+            if (yardPoly.length >= 3 && !pointInPolygon(cell, yardPoly)) {
+              cell.zoneId = -1;
+              continue;
             }
+
+            let bestZone = -1;
+            let minDist = Infinity;
+            for (let z=0; z<zones.length; z++) {
+              const d = distance(cell, zones[z].center);
+              if (d < minDist) { minDist = d; bestZone = z; }
+            }
+            cell.zoneId = bestZone;
+            if (bestZone >= 0) zones[bestZone].cells.push(cell);
+          }
         }
-        
+
         trucks = createTrucks(zones, ep);
         for(const t of trucks) {
-           await registerTruckWithBackend(t);
+          await registerTruckWithBackend(t);
         }
+      }
     } catch (e) {
-        console.error('Error initializing yard context via Backend API', e);
+      console.error('Error initializing yard context via Backend API', e);
+      if (zones.length === 0) {
+        zones = assignZones(grid);
+      }
+      if (trucks.length === 0) {
+        trucks = createTrucks(zones, ep);
+      }
     }
 
     set({
+      grid,
+      zones,
       trucks,
       piles: [],
       currentZoneIndex: 0,
@@ -568,6 +706,15 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
 
       switch (truck.state) {
         case 'idle': {
+            if (DEMO_LOOP_MODE) {
+              const demoTarget = getDemoDumpTarget(truck, zones, state.piles, newTrucks, state.yardPolygon);
+              truck.targetX = demoTarget.x;
+              truck.targetY = demoTarget.y;
+              truck.path = null;
+              truck.pathIndex = 0;
+              truck.state = 'moving_to_dump';
+              break;
+            }
             truck.state = 'requesting_dump';
             requestDump(truck.id, truck.x, truck.y, truck.assignedZone);
             break;
@@ -579,13 +726,17 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         }
 
         case 'moving_to_dump': {
-            const avoid = avoidCollisions(truck, newTrucks);
-            if (avoid.stop) {
-               break;
+            if (!DEMO_LOOP_MODE) {
+              const avoid = avoidCollisions(truck, newTrucks);
+              if (avoid.stop) {
+                break;
+              }
+            } else if (shouldYieldInDemo(truck, newTrucks)) {
+              break;
             }
 
             // Follow Backend A* Path
-            if (truck.path && truck.pathIndex < truck.path.length) {
+            if (!DEMO_LOOP_MODE && truck.path && truck.pathIndex < truck.path.length) {
               const nextPt = truck.path[truck.pathIndex];
               const arrivedNode = moveToward(truck, nextPt.x, nextPt.y, effectiveSpeed);
               if (arrivedNode) {
@@ -593,10 +744,12 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
               }
             } else {
               // Path finished or no path
-              const arrivedFinal = moveToward(truck, truck.targetX, truck.targetY, effectiveSpeed);
+              const arrivedFinal = DEMO_LOOP_MODE
+                ? moveTowardDirect(truck, truck.targetX, truck.targetY, effectiveSpeed)
+                : moveToward(truck, truck.targetX, truck.targetY, effectiveSpeed);
               if (arrivedFinal) {
                   truck.state = 'dumping';
-                  truck.dumpTimer = DEFAULT_CONFIG.dumpDuration;
+                  truck.dumpTimer = DEMO_LOOP_MODE ? 45 : DEFAULT_CONFIG.dumpDuration;
               }
             }
             break;
@@ -621,7 +774,13 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
             const ep = state.entryPoint || ENTRY_POINT;
             truck.targetX = ep.x;
             truck.targetY = ep.y + (truck.id - DEFAULT_CONFIG.numTrucks / 2) * 18;
-            finishDumpAndReturn(truck.id, truck.assignedZone, truck.x, truck.y, { x: truck.targetX, y: truck.targetY });
+            if (DEMO_LOOP_MODE) {
+              truck.path = null;
+              truck.pathIndex = 0;
+              truck.state = 'returning';
+            } else {
+              finishDumpAndReturn(truck.id, truck.assignedZone, truck.x, truck.y, { x: truck.targetX, y: truck.targetY });
+            }
             truck.targetCell = null;
           }
           break;
@@ -633,19 +792,25 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         }
 
         case 'returning': {
-          const avoid = avoidCollisions(truck, newTrucks);
-          if (avoid.stop) {
-             break;
+          if (!DEMO_LOOP_MODE) {
+            const avoid = avoidCollisions(truck, newTrucks);
+            if (avoid.stop) {
+              break;
+            }
+          } else if (shouldYieldInDemo(truck, newTrucks)) {
+            break;
           }
           
-          if (truck.path && truck.pathIndex < truck.path.length) {
+          if (!DEMO_LOOP_MODE && truck.path && truck.pathIndex < truck.path.length) {
               const nextPt = truck.path[truck.pathIndex];
               const arrivedNode = moveToward(truck, nextPt.x, nextPt.y, effectiveSpeed);
               if (arrivedNode) {
                   truck.pathIndex++;
               }
           } else {
-              const arrivedFinal = moveToward(truck, truck.targetX, truck.targetY, effectiveSpeed);
+              const arrivedFinal = DEMO_LOOP_MODE
+                ? moveTowardDirect(truck, truck.targetX, truck.targetY, effectiveSpeed)
+                : moveToward(truck, truck.targetX, truck.targetY, effectiveSpeed);
               if (arrivedFinal) {
                 truck.state = 'idle';
                 truck.path = null;
