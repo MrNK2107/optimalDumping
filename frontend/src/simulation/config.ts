@@ -1,5 +1,29 @@
 import { SimConfig } from './types';
 
+export const DEFAULT_FLEET = {
+  small: 4,
+  large: 4,
+};
+
+export const TRUCK_SIZE_PRESETS = {
+  small: {
+    payloadCapacity: 50,
+    turnRadius: 3,
+    width: 3,
+    length: 6,
+    dumpRadiusFactor: 0.3,
+    renderScale: [0.85, 0.7, 0.9] as [number, number, number],
+  },
+  large: {
+    payloadCapacity: 100,
+    turnRadius: 6,
+    width: 5,
+    length: 9,
+    dumpRadiusFactor: 0.6,
+    renderScale: [1.2, 1.0, 1.25] as [number, number, number],
+  },
+} as const;
+
 export const DEFAULT_CONFIG: SimConfig = {
   gridRows: 20,
   gridCols: 30,

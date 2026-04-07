@@ -1,8 +1,8 @@
 import React, { useMemo, useRef } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
-import { OrbitControls } from '@react-three/drei';
+import { OrbitControls, RoundedBox } from '@react-three/drei';
 import { useSimulationStore } from '@/simulation/store';
-import { DEFAULT_CONFIG } from '@/simulation/config';
+import { DEFAULT_CONFIG, TRUCK_SIZE_PRESETS } from '@/simulation/config';
 import * as THREE from 'three';
 
 const TerrainMesh: React.FC = () => {
@@ -49,6 +49,7 @@ const TerrainMesh: React.FC = () => {
 const TruckModel: React.FC<{ truck: any }> = ({ truck }) => {
   const meshRef = useRef<THREE.Group>(null);
   const { gridCols, gridRows } = DEFAULT_CONFIG;
+  const truckScale = TRUCK_SIZE_PRESETS[truck.type]?.renderScale ?? [1, 1, 1];
 
   const nx = (truck.x / DEFAULT_CONFIG.yardWidth) * gridCols - gridCols / 2;
   const nz = (truck.y / DEFAULT_CONFIG.yardHeight) * gridRows - gridRows / 2;
@@ -82,7 +83,7 @@ const TruckModel: React.FC<{ truck: any }> = ({ truck }) => {
   const bodyColor = isActive ? '#10B981' : isWaiting ? '#EF4444' : '#FACC15';
   
   return (
-    <group ref={meshRef} position={[nx, 0.3, nz]}>
+    <group ref={meshRef} position={[nx, 0.3, nz]} scale={truckScale}>
       {/* Truck body */}
       <mesh position={[0, 0.15, 0]}>
         <boxGeometry args={[0.5, 0.3, 0.7]} />
@@ -120,6 +121,30 @@ const TruckModel: React.FC<{ truck: any }> = ({ truck }) => {
   );
 };
 
+const DumpPiles: React.FC = () => {
+  const piles = useSimulationStore(s => s.piles);
+  const { gridCols, gridRows } = DEFAULT_CONFIG;
+
+  return (
+    <>
+      {piles.map((pile, index) => {
+        const x = (pile.x / DEFAULT_CONFIG.yardWidth) * gridCols - gridCols / 2;
+        const z = (pile.y / DEFAULT_CONFIG.yardHeight) * gridRows - gridRows / 2;
+        const radius = Math.max(0.35, (pile.radius / DEFAULT_CONFIG.yardWidth) * gridCols * 1.9);
+        const height = Math.max(0.2, radius * 0.55);
+
+        return (
+          <group key={`${pile.x}-${pile.y}-${index}`} position={[x, height / 2, z]}>
+            <RoundedBox args={[radius * 1.85, height, radius * 1.85]} radius={0.16} smoothness={5}>
+              <meshStandardMaterial color="#A56A3A" roughness={0.92} metalness={0.04} />
+            </RoundedBox>
+          </group>
+        );
+      })}
+    </>
+  );
+};
+
 const TruckMarkers: React.FC = () => {
   const trucks = useSimulationStore(s => s.trucks);
 
@@ -141,9 +166,10 @@ const Terrain3D: React.FC = () => {
         <directionalLight position={[-5, 10, -5]} intensity={0.3} color="#B8CEFF" />
         <hemisphereLight args={['#87CEEB', '#362907', 0.3]} />
         <TerrainMesh />
+        <DumpPiles />
         <TruckMarkers />
         <OrbitControls enableDamping dampingFactor={0.1} />
-        <gridHelper args={[30, 30, '#E5E7EB', '#E5E7EB']} position={[0, -0.01, 0]} />
+        <gridHelper args={[DEFAULT_CONFIG.gridCols, DEFAULT_CONFIG.gridRows, '#E5E7EB', '#E5E7EB']} position={[0, -0.01, 0]} />
         <fog attach="fog" args={['#F9FAFB', 25, 50]} />
       </Canvas>
     </div>

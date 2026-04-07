@@ -19,6 +19,11 @@ export interface Pile {
   radius: number;
 }
 
+export interface FleetConfig {
+  small: number;
+  large: number;
+}
+
 export interface Zone {
   id: number;
   center: Point;

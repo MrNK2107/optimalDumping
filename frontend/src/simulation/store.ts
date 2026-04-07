@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { GridCell, Zone, Truck, SimMetrics, Point, TruckState, Pile } from './types';
-import { DEFAULT_CONFIG, ZONE_COLORS, ZONE_BORDER_COLORS, TRUCK_COLORS, ENTRY_POINT } from './config';
+import { GridCell, Zone, Truck, SimMetrics, Point, TruckState, Pile, FleetConfig } from './types';
+import { DEFAULT_CONFIG, DEFAULT_FLEET, ZONE_COLORS, ZONE_BORDER_COLORS, TRUCK_COLORS, ENTRY_POINT, TRUCK_SIZE_PRESETS } from './config';
 import { playDumpSound } from './sounds';
 // Removed particles
 
@@ -24,6 +24,7 @@ interface SimulationState {
   zones: Zone[];
   trucks: Truck[];
   piles: Pile[];
+  fleetConfig: FleetConfig;
   metrics: SimMetrics;
   // Removed particles
   currentZoneIndex: number; // which zone is being filled
@@ -36,6 +37,7 @@ interface SimulationState {
   setSpeed: (s: number) => void;
   setViewMode: (m: '2d' | '3d') => void;
   toggleHeatmap: () => void;
+  setFleetCounts: (config: FleetConfig) => Promise<void>;
   step: () => void;
   
   // Custom Yard Actions
@@ -52,22 +54,35 @@ const API_BASE = 'http://localhost:8000/api';
 const DEMO_LOOP_MODE = true;
 const DEMO_MIN_SPACING = 26;
 
+function getTruckStagingOffset(index: number, total: number) {
+  return (index - (Math.max(total, 1) - 1) / 2) * 18;
+}
+
+function getTruckPreset(type: Truck['type']) {
+  return TRUCK_SIZE_PRESETS[type];
+}
+
+function getDumpRadiusForTruck(truck: Truck) {
+  const preset = getTruckPreset(truck.type);
+  return Math.max((DEFAULT_CONFIG.yardWidth / DEFAULT_CONFIG.gridCols) * preset.dumpRadiusFactor, 4);
+}
+
 // registerZoneWithBackend removed as it is legacy
 
 async function registerTruckWithBackend(truck: Truck) {
   try {
-    const isSmall = truck.type === 'small';
+    const preset = getTruckPreset(truck.type);
     await fetch(`${API_BASE}/trucks`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         id: truck.id.toString(),
         type: truck.type,
-        payload_capacity: isSmall ? 50 : 100,
-        turn_radius: isSmall ? 3 : 6,
-        width: isSmall ? 3 : 5,
-        length: isSmall ? 6 : 9,
-        dump_radius: Math.max((DEFAULT_CONFIG.yardWidth / DEFAULT_CONFIG.gridCols) * (isSmall ? 0.3 : 0.6), 4),
+        payload_capacity: preset.payloadCapacity,
+        turn_radius: preset.turnRadius,
+        width: preset.width,
+        length: preset.length,
+        dump_radius: getDumpRadiusForTruck(truck),
         position: { x: truck.x, y: truck.y },
         status: 'IDLE'
       })
@@ -261,16 +276,23 @@ function assignZones(grid: GridCell[][]): Zone[] {
   return zones;
 }
 
-function createTrucks(zones: Zone[], ePoint: Point = ENTRY_POINT): Truck[] {
+function createTrucks(zones: Zone[], ePoint: Point = ENTRY_POINT, fleetConfig: FleetConfig = DEFAULT_FLEET): Truck[] {
   const trucks: Truck[] = [];
-  for (let i = 0; i < DEFAULT_CONFIG.numTrucks; i++) {
-    const zoneId = i % zones.length;
+  const truckTypes: Truck['type'][] = [
+    ...Array.from({ length: Math.max(0, fleetConfig.large) }, () => 'large' as const),
+    ...Array.from({ length: Math.max(0, fleetConfig.small) }, () => 'small' as const),
+  ];
+  const totalTrucks = truckTypes.length;
+
+  for (let i = 0; i < totalTrucks; i++) {
+    const zoneId = zones.length > 0 ? i % zones.length : 0;
+    const type = truckTypes[i] ?? 'small';
     trucks.push({
       id: i,
       label: `TRK-${String(i + 1).padStart(2, '0')}`,
-      type: DEMO_LOOP_MODE ? (i % 2 === 0 ? 'large' : 'small') : (Math.random() > 0.5 ? 'large' : 'small'),
+      type,
       x: ePoint.x,
-      y: ePoint.y + (i - DEFAULT_CONFIG.numTrucks / 2) * 18,
+      y: ePoint.y + getTruckStagingOffset(i, totalTrucks),
       angle: 0,
       vx: 0,
       vy: 0,
@@ -334,8 +356,7 @@ function moveTowardDirect(truck: Truck, tx: number, ty: number, speed: number): 
 }
 
 function getDemoDumpRadius(truck: Truck): number {
-  const isSmall = truck.type === 'small';
-  return Math.max((DEFAULT_CONFIG.yardWidth / DEFAULT_CONFIG.gridCols) * (isSmall ? 0.3 : 0.6), 4);
+  return getDumpRadiusForTruck(truck);
 }
 
 function isSpotAvailableForDemo(
@@ -384,7 +405,7 @@ function getDemoDumpTarget(
   const xStep = Math.max(10, Math.floor(radius * 1.15));
   const yStep = Math.max(10, Math.floor(radius * 1.1));
 
-  const laneCount = Math.max(1, DEFAULT_CONFIG.numTrucks);
+  const laneCount = Math.max(1, trucks.length);
   const laneStep = laneCount > 1 ? (maxY - minY) / (laneCount - 1) : 0;
   const laneY = minY + laneStep * truck.id;
 
@@ -512,6 +533,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
   viewMode: '2d',
   showHeatmap: false,
   tick: 0,
+  fleetConfig: DEFAULT_FLEET,
   grid: [],
   zones: [],
   trucks: [],
@@ -559,7 +581,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
     try {
       if (DEMO_LOOP_MODE) {
         zones = assignZones(grid);
-        trucks = createTrucks(zones, ep);
+        trucks = createTrucks(zones, ep, state.fleetConfig);
       } else {
         const res = await fetch(`${API_BASE}/init_yard`, {
           method: 'POST',
@@ -607,7 +629,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
           }
         }
 
-        trucks = createTrucks(zones, ep);
+        trucks = createTrucks(zones, ep, state.fleetConfig);
         for(const t of trucks) {
           await registerTruckWithBackend(t);
         }
@@ -618,7 +640,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         zones = assignZones(grid);
       }
       if (trucks.length === 0) {
-        trucks = createTrucks(zones, ep);
+        trucks = createTrucks(zones, ep, state.fleetConfig);
       }
     }
 
@@ -652,6 +674,10 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
   setSpeed: (s) => set({ speed: s }),
   setViewMode: (m) => set({ viewMode: m }),
   toggleHeatmap: () => set(s => ({ showHeatmap: !s.showHeatmap })),
+  setFleetCounts: async (config) => {
+    set({ fleetConfig: { small: Math.max(0, config.small), large: Math.max(0, config.large) } });
+    await get().init();
+  },
   
   startDrawingMode: () => set({ 
     isDrawing: true, 
@@ -773,7 +799,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
             truck.state = 'requesting_return';
             const ep = state.entryPoint || ENTRY_POINT;
             truck.targetX = ep.x;
-            truck.targetY = ep.y + (truck.id - DEFAULT_CONFIG.numTrucks / 2) * 18;
+            truck.targetY = ep.y + getTruckStagingOffset(truck.id, newTrucks.length);
             if (DEMO_LOOP_MODE) {
               truck.path = null;
               truck.pathIndex = 0;
