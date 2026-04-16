@@ -1,247 +1,445 @@
-# Project Context Dossier — ADPS (Autonomous Dump Planning System)
+# Project Context Dossier - ADPS (Autonomous Dump Planning System)
 
-This document captures a detailed, project-wide context map for the repository at `c:\Users\admin\desktop\cat\catepillar`.
-
----
-
-## 1) What this project is
-
-ADPS is a full-stack simulation system for autonomous dump truck dispatching and yard packing optimization.
-
-- **Core problem solved:** assign dump spots and routes for multiple trucks in a constrained polygonal yard while minimizing path conflicts and maximizing packing density.
-- **Frontend role:** interactive yard setup + 2D/3D live simulation + metrics dashboard.
-- **Backend role:** geometric yard initialization, dump spot reservation/completion, and pathfinding (A*).
+This document captures a code-accurate, project-wide context map for the repository at `c:\Users\nanda\desktop\optimaldumping`.
 
 ---
 
-## 2) High-level architecture
+## 1) What This Project Is
+
+ADPS is a full-stack dump-yard simulation and dispatch system focused on autonomous truck payload placement inside user-defined yard boundaries.
+
+- Core optimization intent: assign dump spots and routes to maximize packing density while avoiding path conflicts.
+- Frontend role: simulation runtime, custom yard authoring, 2D/3D visualization, and operational metrics.
+- Backend role: geometric yard decomposition, truck/spot coordination, reservation lifecycle, and obstacle-aware A* routing.
+
+---
+
+## 2) Current Runtime Modes (Important)
+
+The frontend store has two execution modes:
+
+- `DEMO_LOOP_MODE = true` (currently active in `frontend/src/simulation/store.ts`):
+  - Uses frontend-local assignment logic for targets.
+  - Does not call backend during main simulation loop.
+  - Still uses the same truck state machine and metrics flow.
+- `DEMO_LOOP_MODE = false`:
+  - Enables backend API orchestration (`/api/init_yard`, `/api/trucks`, `/api/assign_dump`, `/api/complete_dump`, `/api/return_route`).
+  - Uses backend A* route arrays for movement.
+
+This means codebase capabilities are full-stack, but the current default runtime behavior is frontend-driven demo mode.
+
+---
+
+## 3) High-Level Architecture
 
 ### Frontend (React + TypeScript + Vite)
 
-- Runs the simulation state machine in `zustand` store.
-- Calls backend for:
-  - yard initialization (`/api/init_yard`)
-  - truck registration (`/api/trucks`)
-  - dump assignment (`/api/assign_dump`)
-  - dump completion (`/api/complete_dump`)
-  - return routing (`/api/return_route`)
-- Renders simulation in:
-  - **2D Canvas** (`Canvas2D.tsx`) for operational clarity
-  - **3D Terrain** (`Terrain3D.tsx`) for elevation/visual polish
+- Entry path: `main.tsx` -> `App.tsx` -> `SimulationPage.tsx`.
+- Router:
+  - `/` -> simulation screen.
+  - `*` -> `NotFound` page.
+- Core simulation state in Zustand (`frontend/src/simulation/store.ts`).
+- Rendering:
+  - 2D operations view: `Canvas2D.tsx`.
+  - 3D scene view: `Terrain3D.tsx` (`@react-three/fiber` + `drei`).
+- Metrics and controls:
+  - `ControlBar.tsx` for command controls.
+  - `MetricsPanel.tsx` for KPIs, fleet configuration, density chart.
 
 ### Backend (FastAPI + Shapely)
 
-- Owns yard polygon, zone definitions, truck registry, reservation state.
-- Uses a central `DumpManager` for dispatch logic.
-- Uses grid-based A* (`AStarPathfinder`) with obstacle handling and path smoothing.
+- API entrypoint in `backend/app/main.py`.
+- Domain logic in `DumpManager` (`backend/app/dump_manager.py`).
+- Path planning in `AStarPathfinder` (`backend/app/pathfinder.py`).
+- Schemas in Pydantic models (`backend/app/models.py`).
 
 ---
 
-## 3) Runtime behavior and data flow
+## 4) End-to-End Flow
 
-1. Frontend page mounts (`SimulationPage`) and calls `init()` in store.
-2. Store posts custom/default yard polygon and entry point to `/api/init_yard`.
-3. Backend subdivides yard into 3×3 intersections, returns zone metadata.
-4. Frontend creates local truck entities and registers each truck via `/api/trucks`.
-5. During simulation ticks:
-   - Idle trucks request dump spots (`/api/assign_dump`).
-   - Backend reserves candidate spots and computes routes around obstacles.
-   - Trucks move, dump, then request return route (`/api/return_route`).
-   - On completion, frontend calls `/api/complete_dump`.
-6. Metrics update continuously: density trend, active trucks, peak spacing, dump counts.
+### Frontend Lifecycle
 
----
+1. `SimulationPage` mounts and calls `init()`.
+2. `init()` constructs grid/zones/trucks and resets metrics.
+3. Control loop uses `requestAnimationFrame`; effective step cadence based on `speed`.
+4. On each step, trucks transition through state machine:
+   - `idle` -> `requesting_dump` or `moving_to_dump`
+   - `moving_to_dump` -> `dumping`
+   - `dumping` -> `requesting_return` or `returning`
+   - `returning` -> `idle`
+   - fallback `waiting` state for failed assignment retries
+5. Metrics recomputed each tick (density history, active trucks, dump counts).
 
-## 4) API surface
+### Backend-enabled Flow (`DEMO_LOOP_MODE = false`)
 
-- `POST /api/init_yard` — initialize polygon yard + entry point; returns zones.
-- `POST /api/zones` — legacy zone creation endpoint.
-- `POST /api/trucks` — register truck model details.
-- `POST /api/assign_dump?zone_name=...` — reserve spot + return route.
-- `POST /api/complete_dump?truck_id=...&zone_name=...` — mark dump complete.
-- `POST /api/return_route?zone_name=...&entry_x=...&entry_y=...` — path to entry.
-- `GET /api/status` — trucks/zones snapshot.
+1. `POST /api/init_yard` with polygon + entry point.
+2. Backend returns generated zones with polygons/colors.
+3. Frontend registers each truck with `POST /api/trucks`.
+4. Truck requests assignment via `POST /api/assign_dump?zone_name=...`.
+5. Backend reserves spot and returns route.
+6. Truck reports completion via `POST /api/complete_dump`.
+7. Truck requests route home via `POST /api/return_route`.
 
----
+### Demo Mode Flow (`DEMO_LOOP_MODE = true`)
 
-## 5) Technical highlights
-
-- **Geometric validity:** Shapely polygon containment and safe-area buffering.
-- **Packing strategy:** radial-layer scoring from far-to-near relative to entry point.
-- **Pathfinding robustness:** obstacle-aware A* + nearest-free-node fallback + LOS smoothing.
-- **Concurrency safety:** backend lock around reservation and mutable shared state.
-- **Frontend control richness:** draw-yard mode, move-entry-point mode, speed scaling, 2D/3D toggle.
+- Frontend computes deterministic far-end-first targets via `getDemoDumpTarget()`.
+- Spacing and yield checks are local (`isSpotAvailableForDemo`, `shouldYieldInDemo`).
+- No backend dependency during ticks.
 
 ---
 
-## 6) File-by-file context map (project-owned files)
+## 5) Backend Deep Context
 
-> Notes:
-> - This section covers **project-owned files** in this workspace.
-> - Generated dependency trees like `frontend/node_modules/**` are intentionally excluded.
+### 5.1 API Surface (`backend/app/main.py`)
 
-## Root files
+- `POST /api/init_yard`
+  - Resets manager state.
+  - Initializes yard polygon and zone partition.
+  - Returns `zones` and message.
+- `POST /api/zones` (legacy/manual zone endpoint)
+  - Adds a zone by name and polygon.
+- `POST /api/trucks`
+  - Registers truck config and initial state.
+- `POST /api/assign_dump?zone_name=...`
+  - Validates truck.
+  - Syncs latest truck position.
+  - Returns `SpotAssignment` containing assigned spot + route.
+- `POST /api/complete_dump?truck_id=...&zone_name=...`
+  - Marks reservation completed and updates zone pile counters.
+- `POST /api/return_route?zone_name=...&entry_x=...&entry_y=...`
+  - Returns route list to entry point (or direct fallback).
+- `GET /api/status`
+  - Full trucks snapshot + per-zone pile inventory summary.
 
-- `README.md` — Primary project readme with challenge context, stack, and run instructions.
-- `.gitignore` — Global ignore rules for Python, Node, env files, build outputs, and editor artifacts.
+### 5.2 Domain State (`DumpManager`)
 
-## Backend
+Global mutable state:
 
-- `backend/hello.md` — Informal notes describing backend ownership of routing/assignment behavior.
-- `backend/requirements.txt` — Python dependencies (`fastapi`, `uvicorn`, `pydantic`, `shapely`, `numpy`, `networkx`).
-- `backend/app/__init__.py` — Package initializer.
-- `backend/app/main.py` — FastAPI entrypoint and all API route handlers.
-- `backend/app/models.py` — Pydantic request/response models (`Point`, `Truck`, `RouteRequest`, etc.).
-- `backend/app/pathfinder.py` — A* pathfinding engine with walkable bounds, obstacles, smoothing.
-- `backend/app/dump_manager.py` — Core dispatch domain logic, zone initialization, reservations, completion handling.
+- `zones: Dict[str, DumpZone]`
+- `trucks: Dict[str, Truck]`
+- `yard_polygon`, `entry_point`
+- `reserved_spots`: canonical reservation/completion list
+- `global_pathfinder: AStarPathfinder`
+- `_lock`: threading lock guarding shared mutable state
 
-## Frontend — root/config/tooling
+Reservation records have shape:
 
-- `frontend/.gitignore` — Frontend-local ignore rules (node_modules, build artifacts, logs).
-- `frontend/README.md` — Lovable scaffold readme with generic setup/deploy notes.
-- `frontend/package.json` — Scripts, runtime deps, dev deps for React/Vite app.
-- `frontend/package-lock.json` — npm lockfile (exact dependency graph for npm installs).
-- `frontend/bun.lock` — Bun lockfile (text lock format).
-- `frontend/bun.lockb` — Bun binary lockfile.
-- `frontend/components.json` — shadcn/ui generator config and path aliases.
-- `frontend/eslint.config.js` — ESLint setup (TS + React hooks + refresh rules).
-- `frontend/index.html` — HTML shell and metadata; mounts React at `#root`.
-- `frontend/playwright.config.ts` — Playwright config via Lovable helper.
-- `frontend/playwright-fixture.ts` — Re-exported Playwright test fixture.
-- `frontend/postcss.config.js` — PostCSS plugins (Tailwind + Autoprefixer).
-- `frontend/tailwind.config.ts` — Tailwind theme tokens, colors, animations, and content globs.
-- `frontend/tsconfig.json` — TS project references and baseline compiler options.
-- `frontend/tsconfig.app.json` — App TS settings (bundler mode, jsx, include src, vitest globals).
-- `frontend/tsconfig.node.json` — TS settings for Vite/node-side config typing.
-- `frontend/vite.config.ts` — Vite dev server config, plugin wiring, alias `@ -> src`.
-- `frontend/vitest.config.ts` — Vitest config (jsdom, setup file, test include pattern).
+- `{ x, y, radius, status: 'reserved' | 'completed', truck_id }`
 
-## Frontend — static/public assets
+### 5.3 Yard Initialization and Zone Generation
 
-- `frontend/public/robots.txt` — crawler directives (allow all agents listed).
-- `frontend/public/placeholder.svg` — placeholder vector graphic asset.
+- Yard polygon set from user points.
+- Pathfinder bounds expanded around polygon + entry with +/-60 unit buffer.
+- Walkable area generated from polygon interior plus entry corridor.
+- Zone generation strategy:
+  - Split bbox into 3x3 cells.
+  - Intersect each cell with yard polygon.
+  - Keep intersections with area > 50.
+  - Sort zones by centroid distance from entry (furthest first).
+  - Emit named zones (`zone_0`, `zone_1`, ...), polygon points, and color tokens.
 
-## Frontend — app core
+### 5.4 Spot Selection Strategy
 
-- `frontend/src/main.tsx` — React DOM bootstrap.
-- `frontend/src/App.tsx` — App shell: query provider, tooltips, toasters, router.
-- `frontend/src/App.css` — Legacy scaffold CSS (mostly unused by current layout).
-- `frontend/src/index.css` — Main global styles, CSS variables, utility classes for dashboard/simulation look.
-- `frontend/src/vite-env.d.ts` — Vite TypeScript ambient reference.
+`_find_best_spot(dump_radius)`:
 
-## Frontend — pages
+- Shrinks yard polygon by `dump_radius` to keep pile centers safely inside.
+- Samples candidate points on a spacing step of `dump_radius * 1.8`.
+- Rejects candidate if too close to any reserved/completed spot.
+- Scores candidates by radial layers from entry point:
+  - Primary: quantized distance layer.
+  - Tiebreak: angle for smooth lateral sweep.
+- Returns max-scored candidate (furthest-first layering behavior).
 
-- `frontend/src/pages/SimulationPage.tsx` — Main simulation screen and frame loop orchestrator.
-- `frontend/src/pages/NotFound.tsx` — 404 page with route logging.
-- `frontend/src/pages/Index.tsx` — Placeholder page from scaffold (currently not routed).
+### 5.5 Assignment, Return Routing, and Completion
 
-## Frontend — simulation domain
+- `assign_truck_to_zone()`:
+  - Cleans stale reservation for same truck if needed.
+  - Reserves selected spot immediately under lock.
+  - Builds temporary obstacle cells from currently reserved spots.
+  - Releases lock before pathfinding for better concurrency.
+  - Plans route from truck position (or entry fallback) to spot.
+- `get_return_route()`:
+  - Builds temporary reserved-spot obstacles.
+  - Plans path back to provided entry point.
+- `mark_dump_complete()`:
+  - Finds matching reserved spot (tolerance-based coordinate match).
+  - Marks as `completed`.
+  - Adds permanent obstacle to pathfinder.
+  - Updates per-zone pile and count.
+  - Sets truck state back to `IDLE`.
 
-- `frontend/src/simulation/types.ts` — Core simulation types/interfaces (`Truck`, `Zone`, `SimMetrics`, etc.).
-- `frontend/src/simulation/config.ts` — Default constants (grid, yard size, colors, entry point, polygon).
-- `frontend/src/simulation/store.ts` — Main Zustand store, async backend calls, simulation step state machine.
-- `frontend/src/simulation/sounds.ts` — Web Audio effects (`playDumpSound`, `playCollisionWarning`).
+### 5.6 Pathfinding (`AStarPathfinder`)
 
-## Frontend — primary components
-
-- `frontend/src/components/Canvas2D.tsx` — 2D renderer and pointer interaction layer for drawing/entry placement.
-- `frontend/src/components/Terrain3D.tsx` — 3D terrain/truck rendering with `@react-three/fiber`.
-- `frontend/src/components/ControlBar.tsx` — Top controls (start/pause/reset, draw modes, speed, heatmap, 2D/3D).
-- `frontend/src/components/MetricsPanel.tsx` — KPI cards, density line chart, truck status list.
-- `frontend/src/components/NavLink.tsx` — Compatibility wrapper around React Router `NavLink`.
-
-## Frontend — hooks and utilities
-
-- `frontend/src/hooks/use-mobile.tsx` — `useIsMobile` media-query hook.
-- `frontend/src/hooks/use-toast.ts` — Toast reducer/store hook and toast dispatch API.
-- `frontend/src/lib/utils.ts` — `cn()` utility (`clsx` + `tailwind-merge`).
-
-## Frontend — tests
-
-- `frontend/src/test/example.test.ts` — Basic sanity test.
-- `frontend/src/test/setup.ts` — Test environment setup (e.g., `matchMedia` mock).
-
-## Frontend — UI library wrappers (`src/components/ui/*`)
-
-These are shadcn/Radix-based reusable primitives (composition wrappers, variants, and utility styling).
-
-- `frontend/src/components/ui/accordion.tsx` — Accordion primitives and styling wrappers.
-- `frontend/src/components/ui/alert-dialog.tsx` — Confirm/cancel modal dialog primitives.
-- `frontend/src/components/ui/alert.tsx` — Inline alert variants.
-- `frontend/src/components/ui/aspect-ratio.tsx` — Aspect ratio container primitive.
-- `frontend/src/components/ui/avatar.tsx` — Avatar/image/fallback wrapper.
-- `frontend/src/components/ui/badge.tsx` — Badge variants.
-- `frontend/src/components/ui/breadcrumb.tsx` — Breadcrumb navigation components.
-- `frontend/src/components/ui/button.tsx` — Button variants and sizing.
-- `frontend/src/components/ui/calendar.tsx` — Calendar/date picker wrapper.
-- `frontend/src/components/ui/card.tsx` — Card layout primitives.
-- `frontend/src/components/ui/carousel.tsx` — Carousel wrapper components.
-- `frontend/src/components/ui/chart.tsx` — Chart helper wrappers/styles.
-- `frontend/src/components/ui/checkbox.tsx` — Checkbox primitive wrapper.
-- `frontend/src/components/ui/collapsible.tsx` — Collapsible section primitives.
-- `frontend/src/components/ui/command.tsx` — Command palette style primitives.
-- `frontend/src/components/ui/context-menu.tsx` — Context menu primitives.
-- `frontend/src/components/ui/dialog.tsx` — Generic dialog primitives.
-- `frontend/src/components/ui/drawer.tsx` — Drawer/sheet-style panel wrapper.
-- `frontend/src/components/ui/dropdown-menu.tsx` — Dropdown menu primitives.
-- `frontend/src/components/ui/form.tsx` — Form utilities and field wrappers.
-- `frontend/src/components/ui/hover-card.tsx` — Hover card primitives.
-- `frontend/src/components/ui/input-otp.tsx` — OTP segmented input wrapper.
-- `frontend/src/components/ui/input.tsx` — Text input wrapper.
-- `frontend/src/components/ui/label.tsx` — Label wrapper.
-- `frontend/src/components/ui/menubar.tsx` — Menubar primitives.
-- `frontend/src/components/ui/navigation-menu.tsx` — Navigation menu primitives.
-- `frontend/src/components/ui/pagination.tsx` — Pagination controls.
-- `frontend/src/components/ui/popover.tsx` — Popover primitives.
-- `frontend/src/components/ui/progress.tsx` — Progress bar wrapper.
-- `frontend/src/components/ui/radio-group.tsx` — Radio group wrappers.
-- `frontend/src/components/ui/resizable.tsx` — Resizable panel wrappers.
-- `frontend/src/components/ui/scroll-area.tsx` — Scroll area primitive wrapper.
-- `frontend/src/components/ui/select.tsx` — Select/dropdown wrappers.
-- `frontend/src/components/ui/separator.tsx` — Separator primitive.
-- `frontend/src/components/ui/sheet.tsx` — Side sheet wrappers.
-- `frontend/src/components/ui/sidebar.tsx` — Sidebar composition primitives.
-- `frontend/src/components/ui/skeleton.tsx` — Skeleton loading placeholder.
-- `frontend/src/components/ui/slider.tsx` — Slider wrapper.
-- `frontend/src/components/ui/sonner.tsx` — Sonner toaster wrapper.
-- `frontend/src/components/ui/switch.tsx` — Switch/toggle wrapper.
-- `frontend/src/components/ui/table.tsx` — Table primitives.
-- `frontend/src/components/ui/tabs.tsx` — Tabs primitives.
-- `frontend/src/components/ui/textarea.tsx` — Textarea wrapper.
-- `frontend/src/components/ui/toast.tsx` — Toast primitives.
-- `frontend/src/components/ui/toaster.tsx` — Toast renderer container.
-- `frontend/src/components/ui/toggle-group.tsx` — Toggle group wrappers.
-- `frontend/src/components/ui/toggle.tsx` — Toggle wrapper.
-- `frontend/src/components/ui/tooltip.tsx` — Tooltip primitives.
-- `frontend/src/components/ui/use-toast.ts` — UI-layer re-export of toast hooks.
+- Grid quantization via configurable `grid_size` (default `5.0`).
+- Supports:
+  - bounded search region
+  - persistent obstacles (completed piles)
+  - extra temporary obstacles (reserved spots)
+  - explicit walkable mask from polygon
+- Neighbor policy:
+  - 4 cardinal + 4 diagonal moves
+  - diagonal corner-cut prevention
+- Robustness helpers:
+  - nearest-free-node snap for blocked start/goal
+  - iteration cap (`max_iterations = 50000`)
+  - line-of-sight smoothing over reconstructed path
+- Fallback behavior:
+  - if no path found, returns direct snapped-goal point list.
 
 ---
 
-## 7) Operational commands (documented behavior)
+## 6) Frontend Deep Context
 
-- Backend expected run target: `uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload`
-- Frontend expected run target: `vite` (via `npm run dev`), typically on port `8080`.
+### 6.1 Simulation State (`frontend/src/simulation/store.ts`)
+
+Key state groups:
+
+- Runtime control: `running`, `speed`, `viewMode`, `tick`, `showHeatmap`.
+- Yard editing: `isDrawing`, `polygonVertices`, `settingEntryPoint`, `entryPoint`, `yardPolygon`.
+- Simulation data: `grid`, `zones`, `trucks`, `piles`, `fleetConfig`, `currentZoneIndex`.
+- Metrics: totals, density trend, active status, peak-distance proxy.
+
+Truck states:
+
+- `idle`, `requesting_dump`, `moving_to_dump`, `dumping`, `requesting_return`, `returning`, `waiting`.
+
+### 6.2 Initialization Behavior
+
+- Creates default grid from `DEFAULT_CONFIG` (20x30).
+- Uses custom yard polygon if drawn; otherwise rectangle fallback.
+- In demo mode:
+  - zones assigned locally with `assignZones()`.
+  - trucks created locally via `createTrucks()`.
+- In backend mode:
+  - posts yard to `/api/init_yard`.
+  - maps backend zones to local structures.
+  - assigns cells to nearest zone center.
+  - registers each truck in backend.
+
+### 6.3 Movement and Collision Logic
+
+- Movement functions:
+  - `moveTowardDirect()` for demo direct travel.
+  - `moveToward()` for steering-aware movement with angular throttling.
+- Collision policy:
+  - backend mode uses `avoidCollisions()` (front-cone + priority yielding).
+  - demo mode uses deterministic yield based on ID and spacing.
+- Request throttling:
+  - `isRequestingLock` Set prevents duplicate concurrent API requests per truck.
+
+### 6.4 Dump Placement and Metrics
+
+- When dump completes:
+  - pile added at target point with radius scaled by truck type.
+  - dump sound effect played (`playDumpSound()`).
+  - truck transitions to return flow.
+- Density metric:
+  - percentage of grid cells overlapped by any pile radius.
+  - history capped to last 60 points.
+- `maxPeakDistance` currently represents average nearest-neighbor pile distance approximation.
+
+### 6.5 Yard Authoring UX
+
+- `Draw Yard` mode captures polygon vertices on canvas pointer clicks.
+- `Finish Polygon` requires >= 3 vertices.
+- Entry point mode captures click and triggers `submitCustomYard()` -> `init()`.
+
+### 6.6 Rendering Pipeline
+
+#### `Canvas2D.tsx`
+
+- Draws:
+  - yard polygon outline/fill
+  - live piles with layered circles
+  - optional path polylines for route-following trucks
+  - target cell highlights
+  - truck glyphs, labels, and state badges
+  - entry point marker and drawing-mode overlays
+- Uses `roundRect` truck rendering and per-state color accents.
+
+#### `Terrain3D.tsx`
+
+- Uses `@react-three/fiber` scene with ambient/directional/hemisphere lights.
+- Terrain mesh from `PlaneGeometry` with per-vertex colors derived from cell heights.
+- Renders trucks as grouped primitives and piles as rounded boxes.
+- Camera control via `OrbitControls`.
+
+### 6.7 Metrics and Controls
+
+`ControlBar.tsx`:
+
+- Start/Pause/Reset
+- Draw yard / finish polygon / move entry point
+- speed slider (`0.5x` to `5x`)
+- heatmap toggle
+- 2D/3D view toggle
+
+`MetricsPanel.tsx`:
+
+- KPIs: total dumps, peak distance, density, active trucks.
+- Fleet editor for small/large counts (re-initializes simulation).
+- Density trend chart (`react-chartjs-2`).
+- Grouped truck status cards by large vs small truck type.
 
 ---
 
-## 8) Risks / tech debt observed
+## 7) Data Models and Contracts
 
-- `frontend/src/pages/Index.tsx` is not currently used by routing.
-- `frontend/src/App.css` appears mostly scaffold residue and can likely be minimized.
-- `frontend/index.html` contains leftover generic OG metadata from scaffold (`Lovable App`).
-- Repository currently includes multiple lock formats (`package-lock`, `bun.lock`, `bun.lockb`) which can cause team drift if package manager choice is not standardized.
+### Backend Pydantic (`backend/app/models.py`)
+
+- `Point { x, y }`
+- `Truck { id, type, payload_capacity, turn_radius, width, length, dump_radius, position?, status, assigned_spot? }`
+- `InitYardRequest { polygon: Point[], entry_point: Point }`
+- `RouteRequest { truck_id, current_position }`
+- `SpotAssignment { truck_id, assigned_spot, route: Point[], status }`
+- `DumpZoneCreate`, `ZoneDefinition`
+
+### Frontend Simulation Types (`frontend/src/simulation/types.ts`)
+
+- `GridCell`, `Zone`, `Truck`, `Pile`, `FleetConfig`, `SimMetrics`, `SimConfig`
+- Truck includes path-following fields (`path`, `pathIndex`, `targetCell`) and finite state marker.
 
 ---
 
-## 9) Suggested next documentation additions (optional)
+## 8) Tooling, Dependencies, and Configuration
 
-- Add sequence diagrams for dispatch lifecycle and truck state transitions.
-- Add explicit API schemas/examples for each endpoint.
-- Add a “single source of truth” package manager note (npm vs bun).
-- Add troubleshooting section for common backend startup/CORS/pathfinding issues.
+### Backend
+
+- Runtime dependencies (`backend/requirements.txt`):
+  - `fastapi`, `uvicorn`, `pydantic`, `shapely`, `numpy`, `networkx`
+
+### Frontend
+
+- Build/runtime framework: Vite + React 18 + TypeScript.
+- State: Zustand.
+- Visualization: Canvas2D + Three.js/Fiber.
+- UI primitives: shadcn/Radix wrappers in `src/components/ui/*`.
+- Styling: Tailwind with CSS custom properties in `src/index.css`.
+- Data/UX helpers: TanStack Query, Lucide, Sonner toasts.
+- Charts: Chart.js + react-chartjs-2.
+- Tests: Vitest + Testing Library.
+
+Vite server config (`frontend/vite.config.ts`):
+
+- Host `::`
+- Port `8080`
+- Alias `@ -> ./src`
 
 ---
 
-## 10) Scope boundary of this dossier
+## 9) File-by-File Context Map (Project-Owned)
 
-This dossier documents the project’s authored source/config files in detail and intentionally excludes dependency implementation files in `frontend/node_modules/**`.
+### Root
+
+- `README.md`: high-level product narrative and local run guide.
+- `PROJECT_CONTEXT.md`: this dossier.
+
+### Backend
+
+- `backend/app/main.py`: FastAPI app, CORS, route handlers.
+- `backend/app/dump_manager.py`: dispatch planner, reservation lifecycle, zone/pile ownership.
+- `backend/app/pathfinder.py`: A* engine, walkable mask, smoothing.
+- `backend/app/models.py`: API schemas and typed payloads.
+- `backend/app/__init__.py`: package initializer.
+- `backend/requirements.txt`: backend dependency list.
+- `backend/hello.md`: short intent note about backend authority.
+
+### Frontend App and Simulation
+
+- `frontend/src/App.tsx`: providers + router.
+- `frontend/src/main.tsx`: app bootstrap.
+- `frontend/src/pages/SimulationPage.tsx`: frame loop and primary layout.
+- `frontend/src/pages/NotFound.tsx`: 404 fallback.
+- `frontend/src/pages/Index.tsx`: scaffold placeholder (unrouted).
+- `frontend/src/simulation/store.ts`: full simulation runtime and API bridge.
+- `frontend/src/simulation/config.ts`: constants/presets/colors.
+- `frontend/src/simulation/types.ts`: simulation type system.
+- `frontend/src/simulation/sounds.ts`: WebAudio dump/collision cues.
+
+### Frontend Visualization and Controls
+
+- `frontend/src/components/Canvas2D.tsx`: 2D operational renderer + interaction.
+- `frontend/src/components/Terrain3D.tsx`: 3D renderer.
+- `frontend/src/components/ControlBar.tsx`: top-level operational controls.
+- `frontend/src/components/MetricsPanel.tsx`: dashboard, charting, fleet controls.
+- `frontend/src/components/NavLink.tsx`: router link wrapper.
+
+### Frontend Styling and UI Library
+
+- `frontend/src/index.css`: tokens, utility classes, panel/canvas styling.
+- `frontend/src/App.css`: scaffold residue (largely non-critical).
+- `frontend/src/components/ui/*`: reusable shadcn/Radix wrappers.
+- `frontend/src/hooks/*`: utility hooks (toast/mobile).
+- `frontend/src/lib/utils.ts`: `cn()` helper.
+
+### Frontend Tooling and Tests
+
+- `frontend/package.json`: scripts and dependency graph.
+- `frontend/vite.config.ts`: dev server and alias config.
+- `frontend/tailwind.config.ts`: theme extension and animation tokens.
+- `frontend/vitest.config.ts`: unit test config.
+- `frontend/playwright.config.ts`, `frontend/playwright-fixture.ts`: E2E setup scaffold.
+- `frontend/src/test/example.test.ts`: basic smoke test.
+- `frontend/src/test/setup.ts`: test environment setup.
+
+### Lockfiles and Package Manager State
+
+- `frontend/package-lock.json` (npm)
+- `frontend/bun.lock` and `frontend/bun.lockb` (Bun)
+
+Multiple lockfile ecosystems are present simultaneously.
+
+---
+
+## 10) Operational Commands
+
+Backend:
+
+```bash
+cd backend
+python -m venv venv
+# Windows activation: venv\Scripts\activate
+pip install -r requirements.txt
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+Frontend:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Default frontend dev URL: `http://localhost:8080`.
+
+---
+
+## 11) Risks, Gaps, and Tech Debt (Code-Observed)
+
+1. Runtime mismatch with docs:
+   - `DEMO_LOOP_MODE` is currently `true`, so backend orchestration is bypassed during normal stepping.
+2. Heatmap toggle currently has no active rendering effect in `Canvas2D`.
+3. Grid `height`/`filled` are not materially updated for terrain accumulation; 3D terrain remains mostly flat while piles are separate meshes.
+4. `avgSpacing` metric is currently fixed at `1.0` and not computed from pile geometry.
+5. `zone_name` parameter is accepted in backend assignment methods, but spot selection is effectively global (not constrained per-zone polygon during `_find_best_spot`).
+6. CORS policy is permissive (`allow_origins=["*"]`). Suitable for local dev; risky for production as-is.
+7. Tests are minimal (single passing sample test).
+8. Mixed lockfiles (`npm` + `bun`) can cause dependency drift across teams.
+9. Frontend scaffold artifacts still present (`frontend/src/pages/Index.tsx`, `frontend/src/App.css`, generic Lovable frontend README).
+
+---
+
+## 12) Suggested Next Documentation Additions
+
+1. Explicitly document demo mode vs backend mode and how to toggle.
+2. Add endpoint request/response examples (JSON) for each API route.
+3. Add a truck state-transition diagram from store logic.
+4. Document package manager policy (npm vs bun) as single source of truth.
+5. Add troubleshooting notes for pathfinding fallback behavior and stalled truck states.
+
+---
+
+## 13) Scope Boundary
+
+This dossier documents authored project code/config in this workspace and intentionally excludes dependency internals (for example `frontend/node_modules/**`).
