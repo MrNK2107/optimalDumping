@@ -2,7 +2,7 @@ import React, { useMemo, useRef } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { OrbitControls, RoundedBox } from '@react-three/drei';
 import { useSimulationStore } from '@/simulation/store';
-import { DEFAULT_CONFIG, TRUCK_SIZE_PRESETS } from '@/simulation/config';
+import { DEFAULT_CONFIG } from '@/simulation/config';
 import * as THREE from 'three';
 
 const TerrainMesh: React.FC = () => {
@@ -49,7 +49,10 @@ const TerrainMesh: React.FC = () => {
 const TruckModel: React.FC<{ truck: any }> = ({ truck }) => {
   const meshRef = useRef<THREE.Group>(null);
   const { gridCols, gridRows } = DEFAULT_CONFIG;
-  const truckScale = TRUCK_SIZE_PRESETS[truck.type]?.renderScale ?? [1, 1, 1];
+  const widthScale = Math.max(0.9, Math.min(1.45, truck.model.width_m / 7.2));
+  const lengthScale = Math.max(0.95, Math.min(1.6, truck.model.length_m / 11.5));
+  const payloadScale = Math.max(0.9, Math.min(1.5, truck.model.payload_tonnes / 180));
+  const truckScale: [number, number, number] = [widthScale, payloadScale * 0.85, lengthScale];
 
   const nx = (truck.x / DEFAULT_CONFIG.yardWidth) * gridCols - gridCols / 2;
   const nz = (truck.y / DEFAULT_CONFIG.yardHeight) * gridRows - gridRows / 2;

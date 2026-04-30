@@ -1,17 +1,31 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useSimulationStore } from '@/simulation/store';
-import { Play, Pause, RotateCcw, Eye, Edit3, CheckCircle, MapPin } from 'lucide-react';
+import { Play, Pause, RotateCcw, Eye, Edit3, CheckCircle, MapPin, FlaskConical } from 'lucide-react';
+import ScenarioSelector from './ScenarioSelector';
 
 const ControlBar: React.FC = () => {
+  const [showScenarios, setShowScenarios] = useState(false);
   const { 
     running, speed, viewMode, showHeatmap, start, pause, reset, setSpeed, setViewMode, toggleHeatmap,
     isDrawing, settingEntryPoint, startDrawingMode, finishPolygon, polygonVertices, setEntryPointMode, yardPolygon
   } = useSimulationStore();
 
   return (
+    <>
+      {showScenarios && <ScenarioSelector onClose={() => setShowScenarios(false)} />}
     <div className="control-bar justify-between">
       <div className="flex items-center gap-2">
         <span className="font-mono-data text-xs text-muted-foreground tracking-widest mr-2">ADPS</span>
+        <div className="h-4 w-px bg-border" />
+
+        <button
+          id="scenario-selector-trigger"
+          onClick={() => setShowScenarios(true)}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-border text-xs font-medium text-muted-foreground hover:bg-muted transition-colors"
+        >
+          <FlaskConical size={12} /> AHS Scenarios
+        </button>
+
         <div className="h-4 w-px bg-border" />
 
         {!running ? (
@@ -118,6 +132,7 @@ const ControlBar: React.FC = () => {
         </div>
       </div>
     </div>
+    </>
   );
 };
 

@@ -1,28 +1,71 @@
-import { SimConfig } from './types';
+import { MaterialProfile, ScenarioConfig, SimConfig } from './types';
 
 export const DEFAULT_FLEET = {
   small: 4,
   large: 4,
 };
 
-export const TRUCK_SIZE_PRESETS = {
-  small: {
-    payloadCapacity: 50,
-    turnRadius: 3,
-    width: 3,
-    length: 6,
-    dumpRadiusFactor: 0.3,
-    renderScale: [0.85, 0.7, 0.9] as [number, number, number],
+export const CAT_TRUCK_MODELS = {
+  'Cat 777G': {
+    model_name: 'Cat 777G',
+    payload_tonnes: 100,
+    width_m: 7.4,
+    length_m: 11.7,
+    turning_radius_m: 12.8,
+    pile_length_m: 5.5,
+    pile_width_m: 4.5,
   },
-  large: {
-    payloadCapacity: 100,
-    turnRadius: 6,
-    width: 5,
-    length: 9,
-    dumpRadiusFactor: 0.6,
-    renderScale: [1.2, 1.0, 1.25] as [number, number, number],
+  'Cat 785': {
+    model_name: 'Cat 785',
+    payload_tonnes: 139,
+    width_m: 8.2,
+    length_m: 12.8,
+    turning_radius_m: 14.2,
+    pile_length_m: 7.0,
+    pile_width_m: 5.5,
+  },
+  'Cat 789D': {
+    model_name: 'Cat 789D',
+    payload_tonnes: 181,
+    width_m: 8.8,
+    length_m: 13.5,
+    turning_radius_m: 15.8,
+    pile_length_m: 8.0,
+    pile_width_m: 6.2,
+  },
+  'Cat 793F': {
+    model_name: 'Cat 793F',
+    payload_tonnes: 227,
+    width_m: 9.3,
+    length_m: 15.5,
+    turning_radius_m: 17.5,
+    pile_length_m: 9.0,
+    pile_width_m: 7.0,
+  },
+  'Cat 797F': {
+    model_name: 'Cat 797F',
+    payload_tonnes: 363,
+    width_m: 9.8,
+    length_m: 15.1,
+    turning_radius_m: 18.5,
+    pile_length_m: 11.0,
+    pile_width_m: 8.5,
+  },
+  'Cat 794 AC': {
+    model_name: 'Cat 794 AC',
+    payload_tonnes: 290,
+    width_m: 9.5,
+    length_m: 15.0,
+    turning_radius_m: 17.8,
+    pile_length_m: 10.0,
+    pile_width_m: 7.8,
   },
 } as const;
+
+export const CAT_MODEL_GROUPS = {
+  small: ['Cat 777G', 'Cat 785', 'Cat 789D'] as const,
+  large: ['Cat 793F', 'Cat 794 AC', 'Cat 797F'] as const,
+};
 
 export const DEFAULT_CONFIG: SimConfig = {
   gridRows: 20,
@@ -30,8 +73,8 @@ export const DEFAULT_CONFIG: SimConfig = {
   cellSize: 24,
   numTrucks: 8,
   numZones: 4,
-  truckSpeed: 2.5,
-  dumpDuration: 180, // 3 seconds at 60fps
+  truckSpeed: 8.0,
+  dumpDuration: 60, // 1 second at 60fps
   yardWidth: 720,
   yardHeight: 480,
   yardPadding: 40,
@@ -73,3 +116,25 @@ export const YARD_POLYGON: { x: number; y: number }[] = [
   { x: 50, y: 420 },
   { x: 50, y: 60 },
 ];
+
+export const MATERIAL_PROFILES: Record<string, MaterialProfile> = {
+  rock: { type: 'rock', spreadFactor: 0.85, angleOfReposeDeg: 38, materialMoisturePct: 10 },
+  sand: { type: 'sand', spreadFactor: 1.25, angleOfReposeDeg: 32, materialMoisturePct: 5 },
+  clay: { type: 'clay', spreadFactor: 1.05, angleOfReposeDeg: 30, materialMoisturePct: 20 },
+  ore: { type: 'ore', spreadFactor: 0.95, angleOfReposeDeg: 36, materialMoisturePct: 15 },
+};
+
+export const DEFAULT_SCENARIO: ScenarioConfig = {
+  dumpPolygon: YARD_POLYGON,
+  material: { ...MATERIAL_PROFILES.ore },
+  slopeLimits: {
+    maxCellSlope: 0.9,
+    maxAverageSlope: 0.65,
+  },
+  weather: {
+    rainIntensity: 0.1,
+    windSpeed: 4,
+    windDirectionDeg: 25,
+    visibilityM: 450,
+  },
+};

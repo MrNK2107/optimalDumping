@@ -81,8 +81,8 @@ const MetricsPanel: React.FC = () => {
   const { metrics, trucks, fleetConfig, yardPolygon, setFleetCounts } = useSimulationStore();
 
   const activeTrucks = trucks.filter(t => t.state !== 'idle').length;
-  const largeTrucks = trucks.filter(truck => truck.type === 'large');
-  const smallTrucks = trucks.filter(truck => truck.type === 'small');
+  const largeTrucks = trucks.filter(truck => truck.model.payload_tonnes >= 220);
+  const smallTrucks = trucks.filter(truck => truck.model.payload_tonnes < 220);
   const fieldArea = computePolygonArea(yardPolygon);
   const fieldBounds = computePolygonBounds(yardPolygon);
   const fieldScaleX = fieldBounds.width > 0 ? fieldBounds.width / DEFAULT_CONFIG.gridCols : DEFAULT_CONFIG.cellSize;
@@ -115,19 +115,40 @@ const MetricsPanel: React.FC = () => {
     </div>
   );
 
+  const scaling = (200 / DEFAULT_CONFIG.yardWidth);
+  const scaledSpacing = metrics.spacingHistory ? metrics.spacingHistory.map(v => v * scaling) : [0];
+
   const densityChartData = {
-    labels: metrics.densityHistory.map((_, i) => i.toString()),
+    labels: scaledSpacing.map((_, i) => i.toString()),
     datasets: [
       {
-        label: 'Density %',
-        data: metrics.densityHistory,
+        label: 'Current Spacing (m)',
+        data: scaledSpacing,
         borderColor: '#FACC15',
-        backgroundColor: 'hsla(48, 96%, 53%, 0.1)',
-        fill: true,
+        backgroundColor: 'rgba(239, 68, 68, 0.2)', // Red shade for waste area
+        fill: 1, // fill to the target line (dataset index 1)
         tension: 0.4,
         pointRadius: 0,
         borderWidth: 2,
       },
+      {
+        label: 'Target (3.03m)',
+        data: scaledSpacing.map(() => 3.03),
+        borderColor: '#22C55E',
+        borderDash: [5, 5],
+        fill: false,
+        pointRadius: 0,
+        borderWidth: 2,
+      },
+      {
+        label: 'Baseline (7.38m)',
+        data: scaledSpacing.map(() => 7.38),
+        borderColor: '#EF4444',
+        borderDash: [5, 5],
+        fill: false,
+        pointRadius: 0,
+        borderWidth: 2,
+      }
     ],
   };
 
@@ -176,10 +197,25 @@ const MetricsPanel: React.FC = () => {
               <KpiCard label="Active" value={`${activeTrucks}/${trucks.length}`} />
             </div>
 
-            <div className="panel-card p-3 min-h-0 flex-1">
-              <div className="text-xs font-semibold text-muted-foreground tracking-widest uppercase mb-2">Density Trend</div>
-              <div className="h-[160px]">
+            <div className="panel-card p-3 flex-none">
+              <div className="text-xs font-semibold text-muted-foreground tracking-widest uppercase mb-2">Spacing Trend</div>
+              <div className="h-[140px]">
                 <Line data={densityChartData} options={chartOptions as any} />
+              </div>
+            </div>
+            
+            <div className="panel-card p-3 min-h-0 flex-1 flex flex-col">
+              <div className="text-xs font-semibold text-muted-foreground tracking-widest uppercase mb-2">Live Message Log</div>
+              <div className="flex-1 overflow-y-auto space-y-1 font-mono-data text-[10px]">
+                {useSimulationStore().messageLog?.map((msg) => (
+                  <div key={msg.id} className="flex items-start gap-2">
+                    <span className="text-muted-foreground shrink-0">{new Date(msg.timestamp).toISOString().split('T')[1].slice(0, 12)}</span>
+                    <span className={`shrink-0 font-bold ${msg.source === 'MQTT' ? 'text-green-500' : 'text-orange-500'}`}>
+                      [{msg.source}]
+                    </span>
+                    <span className="text-foreground">{msg.text}</span>
+                  </div>
+                ))}
               </div>
             </div>
           </div>
@@ -190,7 +226,7 @@ const MetricsPanel: React.FC = () => {
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-semibold text-foreground">Large trucks</div>
-                  <div className="text-xs text-muted-foreground">Heavier haulers</div>
+                  <div className="text-xs text-muted-foreground">Cat 793F / 794 AC / 797F</div>
                 </div>
                 <div className="flex items-center gap-2">
                   <FleetCountButton onClick={() => updateFleet('large', -1)} disabled={fleetConfig.large === 0}>
@@ -205,7 +241,7 @@ const MetricsPanel: React.FC = () => {
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-semibold text-foreground">Small trucks</div>
-                  <div className="text-xs text-muted-foreground">Compact trucks</div>
+                  <div className="text-xs text-muted-foreground">Cat 777G / 785 / 789D</div>
                 </div>
                 <div className="flex items-center gap-2">
                   <FleetCountButton onClick={() => updateFleet('small', -1)} disabled={fleetConfig.small === 0}>

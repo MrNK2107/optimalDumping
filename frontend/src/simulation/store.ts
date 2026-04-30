@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { GridCell, Zone, Truck, SimMetrics, Point, TruckState, Pile, FleetConfig } from './types';
-import { DEFAULT_CONFIG, DEFAULT_FLEET, ZONE_COLORS, ZONE_BORDER_COLORS, TRUCK_COLORS, ENTRY_POINT, TRUCK_SIZE_PRESETS } from './config';
+import { GridCell, Zone, Truck, SimMetrics, Point, TruckState, Pile, FleetConfig, ScenarioConfig } from './types';
+import { DEFAULT_CONFIG, DEFAULT_FLEET, DEFAULT_SCENARIO, ZONE_COLORS, ZONE_BORDER_COLORS, TRUCK_COLORS, ENTRY_POINT, CAT_TRUCK_MODELS, CAT_MODEL_GROUPS } from './config';
 import { playDumpSound } from './sounds';
 // Removed particles
 
@@ -23,8 +23,10 @@ interface SimulationState {
   grid: GridCell[][];
   zones: Zone[];
   trucks: Truck[];
+  blockedCells: Point[];
   piles: Pile[];
   fleetConfig: FleetConfig;
+  scenario: ScenarioConfig;
   metrics: SimMetrics;
   // Removed particles
   currentZoneIndex: number; // which zone is being filled
@@ -51,57 +53,224 @@ interface SimulationState {
 }
 
 const API_BASE = 'http://localhost:8000/api';
-const DEMO_LOOP_MODE = true;
+const DEMO_LOOP_MODE = false;
 const DEMO_MIN_SPACING = 26;
+const DEADLOCK_WAIT_STEPS = 20;
 
 function getTruckStagingOffset(index: number, total: number) {
   return (index - (Math.max(total, 1) - 1) / 2) * 18;
 }
 
-function getTruckPreset(type: Truck['type']) {
-  return TRUCK_SIZE_PRESETS[type];
+function getTruckModel(modelName: string) {
+  return CAT_TRUCK_MODELS[modelName as keyof typeof CAT_TRUCK_MODELS];
 }
 
 function getDumpRadiusForTruck(truck: Truck) {
-  const preset = getTruckPreset(truck.type);
-  return Math.max((DEFAULT_CONFIG.yardWidth / DEFAULT_CONFIG.gridCols) * preset.dumpRadiusFactor, 4);
+  const halfLength = truck.model.pile_length_m / 2;
+  const halfWidth = truck.model.pile_width_m / 2;
+  return Math.max(Math.hypot(halfLength, halfWidth), 4);
+}
+
+function getPilePeakHeight(truck: Truck) {
+  return Math.max(0.25, Math.sqrt(truck.model.pile_length_m * truck.model.pile_width_m) * 0.18);
+}
+
+function applyDumpToGrid(grid: GridCell[][], center: Point, truck: Truck, scenario: ScenarioConfig) {
+  if (grid.length === 0 || grid[0].length === 0) return;
+
+  const spreadFactor = scenario.material.spreadFactor;
+  const rainFactor = 1 + Math.max(0, Math.min(1, scenario.weather.rainIntensity)) * 0.2;
+  const windBias = scenario.weather.windSpeed * 0.03;
+  const windDirection = (scenario.weather.windDirectionDeg * Math.PI) / 180;
+  const windX = Math.cos(windDirection) * windBias;
+  const windY = Math.sin(windDirection) * windBias;
+
+  const peakHeight = getPilePeakHeight(truck) / Math.max(0.7, spreadFactor * rainFactor);
+  const semiMajor = Math.max(DEFAULT_CONFIG.cellSize / 2, (truck.model.pile_length_m / 2) * spreadFactor * rainFactor);
+  const semiMinor = Math.max(DEFAULT_CONFIG.cellSize / 2, (truck.model.pile_width_m / 2) * spreadFactor * rainFactor);
+
+  for (const row of grid) {
+    for (const cell of row) {
+      if (cell.zoneId === -1) continue;
+
+      const shiftedX = cell.x - center.x - windX;
+      const shiftedY = cell.y - center.y - windY;
+      const normX = shiftedX / semiMajor;
+      const normY = shiftedY / semiMinor;
+      const normalizedDistance = normX * normX + normY * normY;
+      if (normalizedDistance > 1) continue;
+
+      const radialFactor = Math.sqrt(normalizedDistance);
+      const heightDelta = peakHeight * Math.max(0, 1 - radialFactor) ** 1.35;
+      if (heightDelta <= 0) continue;
+
+      cell.height += heightDelta;
+      if (cell.height >= peakHeight * 0.85) {
+        cell.filled = true;
+      }
+    }
+  }
 }
 
 // registerZoneWithBackend removed as it is legacy
 
 async function registerTruckWithBackend(truck: Truck) {
   try {
-    const preset = getTruckPreset(truck.type);
     await fetch(`${API_BASE}/trucks`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        id: truck.id.toString(),
-        type: truck.type,
-        payload_capacity: preset.payloadCapacity,
-        turn_radius: preset.turnRadius,
-        width: preset.width,
-        length: preset.length,
-        dump_radius: getDumpRadiusForTruck(truck),
-        position: { x: truck.x, y: truck.y },
-        status: 'IDLE'
+        truck_id: truck.id.toString(),
+        model: truck.model,
+        current_position: { x: truck.x, y: truck.y },
+        state: 'IDLE'
       })
     });
   } catch (e) { console.error('Error registering truck', e); }
 }
 
 let isRequestingLock = new Set<number>();
+let backendStepIntervalId: ReturnType<typeof globalThis.setInterval> | null = null;
+let backendStepInFlight = false;
+
+function mapBackendTruckState(rawState: string | undefined, rawAgentState: string | undefined): TruckState {
+  const agentState = (rawAgentState || '').toUpperCase();
+  if (agentState === 'REQUESTING_DUMP') return 'requesting_dump';
+  if (agentState === 'MOVING_TO_DUMP') return 'moving_to_dump';
+  if (agentState === 'DUMPING') return 'dumping';
+  if (agentState === 'RETURNING') return 'returning';
+  if (agentState === 'IDLE') return 'idle';
+
+  const state = (rawState || '').toUpperCase();
+  if (state === 'WAITING') return 'waiting';
+  if (state === 'EN_ROUTE') return 'moving_to_dump';
+  if (state === 'DUMPING') return 'dumping';
+  if (state === 'IDLE') return 'idle';
+  return 'idle';
+}
+
+function normalizeMetricsFromBackend(backendMetrics: any, current: SimMetrics): SimMetrics {
+  if (!backendMetrics || typeof backendMetrics !== 'object') {
+    return {
+      ...current,
+      timeSteps: current.timeSteps + 1,
+      spacingHistory: [...(current.spacingHistory ?? []), current.avgSpacing ?? 1.0].slice(-60),
+    };
+  }
+
+  const summary = backendMetrics.summary ?? {};
+  const comparison = backendMetrics.comparison?.new_system ?? {};
+  const packingDensityPct = Math.max(0, Math.min(100, Number(comparison.packing_density ?? 0) * 100));
+  const avgSpacing = Number(comparison.average_spacing_m ?? current.avgSpacing ?? 0);
+
+  return {
+    ...current,
+    totalDumps: Number(summary.total_dumps ?? current.totalDumps ?? 0),
+    avgSpacing,
+    packingDensity: Math.round(packingDensityPct * 10) / 10,
+    densityHistory: [...current.densityHistory, Math.round(packingDensityPct * 10) / 10].slice(-60),
+    spacingHistory: [...(current.spacingHistory ?? []), avgSpacing].slice(-60),
+    timeSteps: current.timeSteps + 1,
+  };
+}
+
+async function runBackendStepTick() {
+  if (backendStepInFlight) return;
+  backendStepInFlight = true;
+  try {
+    const res = await fetch('http://127.0.0.1:8000/api/step', { method: 'POST' });
+    if (!res.ok) {
+      throw new Error(`Backend step failed: ${res.status}`);
+    }
+
+    const data = await res.json();
+    useSimulationStore.setState((state) => {
+      const backendTrucks = (data?.trucks ?? {}) as Record<string, any>;
+      const blockedCellsRaw = Array.isArray(data?.blocked_cells) ? data.blocked_cells : [];
+      const newTrucks = state.trucks.map((truck) => {
+        const backendTruck = backendTrucks[truck.id.toString()];
+        if (!backendTruck) {
+          return truck;
+        }
+
+        const next = { ...truck };
+        const position = backendTruck.position;
+        const assignment = backendTruck.assignment;
+
+        if (position && typeof position.x === 'number' && typeof position.y === 'number') {
+          next.x = position.x;
+          next.y = position.y;
+        }
+
+        if (assignment && typeof assignment.x === 'number' && typeof assignment.y === 'number') {
+          next.targetX = assignment.x;
+          next.targetY = assignment.y;
+        } else {
+          next.targetX = next.x;
+          next.targetY = next.y;
+          next.targetCell = null;
+        }
+
+        next.state = mapBackendTruckState(backendTruck.state, backendTruck.agent_state);
+        if (Array.isArray(backendTruck.planned_path) && backendTruck.planned_path.length > 0) {
+          next.path = backendTruck.planned_path
+            .filter((point: any) => typeof point?.x === 'number' && typeof point?.y === 'number')
+            .map((point: any) => ({ x: point.x, y: point.y }));
+        } else {
+          next.path = null;
+        }
+        next.pathIndex = 0;
+        next.waitTimer = 0;
+        if (next.state !== 'waiting') {
+          next.waitingSteps = 0;
+          next.deadlocked = false;
+        }
+
+        return next;
+      });
+
+      return {
+        trucks: newTrucks,
+        blockedCells: blockedCellsRaw
+          .filter((cell: any) => typeof cell?.x === 'number' && typeof cell?.y === 'number')
+          .map((cell: any) => ({ x: cell.x, y: cell.y })),
+        metrics: normalizeMetricsFromBackend(data?.metrics, state.metrics),
+        tick: state.tick + 1,
+      };
+    });
+  } catch (e) {
+    console.error('Error stepping backend simulation', e);
+  } finally {
+    backendStepInFlight = false;
+  }
+}
+
+function startBackendLoop() {
+  if (backendStepIntervalId !== null) return;
+  backendStepIntervalId = globalThis.setInterval(() => {
+    void runBackendStepTick();
+  }, 200);
+  void runBackendStepTick();
+}
+
+function stopBackendLoop() {
+  if (backendStepIntervalId !== null) {
+    globalThis.clearInterval(backendStepIntervalId);
+    backendStepIntervalId = null;
+  }
+}
 
 async function requestDump(truckId: number, currentX: number, currentY: number, zoneId: number) {
   if (isRequestingLock.has(truckId)) return;
   isRequestingLock.add(truckId);
   const zoneName = `zone_${zoneId}`;
   try {
-    const res = await fetch(`${API_BASE}/assign_dump?zone_name=${zoneName}`, {
+    const res = await fetch(`${API_BASE}/assign_dump`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         truck_id: truckId.toString(),
+        zone_name: zoneName,
         current_position: { x: currentX, y: currentY }
       })
     });
@@ -114,6 +283,8 @@ async function requestDump(truckId: number, currentX: number, currentY: number, 
         if (t) {
           t.state = 'waiting';
           t.waitTimer = 60; // Wait 1 second (at 60fps) before trying again
+          t.waitingSteps = 0;
+          t.deadlocked = false;
         }
         return { trucks: newTrucks };
       });
@@ -122,14 +293,32 @@ async function requestDump(truckId: number, currentX: number, currentY: number, 
     }
 
     const data = await res.json();
+    if (data?.status === 'no_assignment') {
+      useSimulationStore.setState(state => {
+        const newTrucks = [...state.trucks];
+        const t = newTrucks.find(t => t.id === truckId);
+        if (t) {
+          t.state = 'waiting';
+          t.waitTimer = 60;
+          t.waitingSteps = 0;
+          t.deadlocked = false;
+        }
+        return { trucks: newTrucks };
+      });
+      isRequestingLock.delete(truckId);
+      return;
+    }
+
+    const target = data.target;
+    const path = data.path;
     useSimulationStore.setState(state => {
       const newTrucks = [...state.trucks];
       const t = newTrucks.find(t => t.id === truckId);
       if (t) {
-        t.path = data.route;
+        t.path = path;
         t.pathIndex = 0;
-        t.targetX = data.assigned_spot.x;
-        t.targetY = data.assigned_spot.y;
+        t.targetX = target.x;
+        t.targetY = target.y;
         
         // Find nearest cell in grid to mark it visually
         let minDist = Infinity;
@@ -137,12 +326,14 @@ async function requestDump(truckId: number, currentX: number, currentY: number, 
         for (let r=0; r<state.grid.length; r++) {
           for(let c=0; c<state.grid[r].length; c++) {
             const cell = state.grid[r][c];
-            const d = Math.sqrt((cell.x - data.assigned_spot.x)**2 + (cell.y - data.assigned_spot.y)**2);
+            const d = Math.sqrt((cell.x - target.x)**2 + (cell.y - target.y)**2);
             if (d < minDist) { minDist = d; closestCell = cell; }
           }
         }
         t.targetCell = { row: closestCell.row, col: closestCell.col };
         t.state = 'moving_to_dump';
+        t.waitingSteps = 0;
+        t.deadlocked = false;
       }
       return { trucks: newTrucks };
     });
@@ -151,7 +342,7 @@ async function requestDump(truckId: number, currentX: number, currentY: number, 
       useSimulationStore.setState(state => {
         const newTrucks = [...state.trucks];
         const t = newTrucks.find(t => t.id === truckId);
-        if (t) { t.state = 'waiting'; t.waitTimer = 60; }
+        if (t) { t.state = 'waiting'; t.waitTimer = 60; t.waitingSteps = 0; t.deadlocked = false; }
         return { trucks: newTrucks };
       });
   }
@@ -211,6 +402,22 @@ async function finishDumpAndReturn(truckId: number, zoneId: number, currentX: nu
        });
   }
   isRequestingLock.delete(truckId);
+}
+
+async function releaseReservation(truckId: number) {
+  try {
+    await fetch(`${API_BASE}/release_reservation?truck_id=${truckId}`, {
+      method: 'POST'
+    });
+  } catch (e) {
+    console.error('Error releasing reservation', e);
+  }
+}
+
+function deadlockPriority(truck: Truck): number {
+  const payload = truck.model.payload_tonnes;
+  const distanceToDump = Math.hypot(truck.targetX - truck.x, truck.targetY - truck.y);
+  return payload / (distanceToDump + 1);
 }
 
 function createGrid(): GridCell[][] {
@@ -278,19 +485,22 @@ function assignZones(grid: GridCell[][]): Zone[] {
 
 function createTrucks(zones: Zone[], ePoint: Point = ENTRY_POINT, fleetConfig: FleetConfig = DEFAULT_FLEET): Truck[] {
   const trucks: Truck[] = [];
-  const truckTypes: Truck['type'][] = [
-    ...Array.from({ length: Math.max(0, fleetConfig.large) }, () => 'large' as const),
-    ...Array.from({ length: Math.max(0, fleetConfig.small) }, () => 'small' as const),
+  const truckModelNames: string[] = [
+    ...Array.from({ length: Math.max(0, fleetConfig.large) }, (_, i) => CAT_MODEL_GROUPS.large[i % CAT_MODEL_GROUPS.large.length]),
+    ...Array.from({ length: Math.max(0, fleetConfig.small) }, (_, i) => CAT_MODEL_GROUPS.small[i % CAT_MODEL_GROUPS.small.length]),
   ];
-  const totalTrucks = truckTypes.length;
+  const totalTrucks = truckModelNames.length;
 
   for (let i = 0; i < totalTrucks; i++) {
     const zoneId = zones.length > 0 ? i % zones.length : 0;
-    const type = truckTypes[i] ?? 'small';
+    const modelName = truckModelNames[i] ?? 'Cat 777G';
+    const model = getTruckModel(modelName);
+    const modelCode = modelName.replace(/[^0-9A-Za-z]/g, '').toUpperCase();
     trucks.push({
       id: i,
-      label: `TRK-${String(i + 1).padStart(2, '0')}`,
-      type,
+      label: `${modelCode}-${String(i + 1).padStart(2, '0')}`,
+      modelName,
+      model,
       x: ePoint.x,
       y: ePoint.y + getTruckStagingOffset(i, totalTrucks),
       angle: 0,
@@ -307,6 +517,8 @@ function createTrucks(zones: Zone[], ePoint: Point = ENTRY_POINT, fleetConfig: F
       pathIndex: 0,
       zoneName: `zone_${zones[zoneId]?.id ?? zoneId}`,
       waitTimer: 0,
+      waitingSteps: 0,
+      deadlocked: false,
       dumpTimer: 0,
       color: TRUCK_COLORS[i % TRUCK_COLORS.length],
     });
@@ -534,9 +746,11 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
   showHeatmap: false,
   tick: 0,
   fleetConfig: DEFAULT_FLEET,
+  scenario: DEFAULT_SCENARIO,
   grid: [],
   zones: [],
   trucks: [],
+  blockedCells: [],
   piles: [],
   // Removed particles
   currentZoneIndex: 0,
@@ -552,6 +766,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
     avgSpacing: 1.0,
     packingDensity: 0,
     densityHistory: [],
+    spacingHistory: [],
     zoneDumps: [],
     timeSteps: 0,
     maxPeakDistance: 0,
@@ -559,6 +774,8 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
   },
 
   init: async () => {
+    stopBackendLoop();
+    backendStepInFlight = false;
     isRequestingLock.clear();
     const state = get();
     let grid = createGrid();
@@ -567,6 +784,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
     
     let yardPoly = state.yardPolygon;
     let ep = state.entryPoint || ENTRY_POINT;
+    const scenario = { ...state.scenario, dumpPolygon: state.yardPolygon.length > 0 ? state.yardPolygon : state.scenario.dumpPolygon };
     
     if (yardPoly.length === 0) {
         const { yardWidth, yardHeight, yardPadding } = DEFAULT_CONFIG;
@@ -586,7 +804,24 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         const res = await fetch(`${API_BASE}/init_yard`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ polygon: yardPoly, entry_point: ep })
+          body: JSON.stringify({
+            polygon: yardPoly,
+            entry_point: ep,
+            scenario: {
+              dump_polygon: scenario.dumpPolygon,
+              material_type: scenario.material.type,
+              slope_limits: {
+                max_cell_slope: scenario.slopeLimits.maxCellSlope,
+                max_average_slope: scenario.slopeLimits.maxAverageSlope,
+              },
+              weather: {
+                rain_intensity: scenario.weather.rainIntensity,
+                wind_speed: scenario.weather.windSpeed,
+                wind_direction_deg: scenario.weather.windDirectionDeg,
+                visibility_m: scenario.weather.visibilityM,
+              },
+            },
+          })
         });
         const data = await res.json();
 
@@ -648,6 +883,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
       grid,
       zones,
       trucks,
+      blockedCells: [],
       piles: [],
       currentZoneIndex: 0,
       tick: 0,
@@ -658,17 +894,32 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         avgSpacing: 1.0,
         packingDensity: 0,
         densityHistory: [0],
+        spacingHistory: [1.0],
         zoneDumps: zones.map(() => 0),
         timeSteps: 0,
         maxPeakDistance: 0,
         peakPoints: null,
       },
+      scenario,
     });
   },
 
-  start: () => set({ running: true }),
-  pause: () => set({ running: false }),
+  start: () => {
+    set({ running: true });
+    if (!DEMO_LOOP_MODE) {
+      startBackendLoop();
+    }
+  },
+  pause: () => {
+    if (!DEMO_LOOP_MODE) {
+      stopBackendLoop();
+    }
+    set({ running: false });
+  },
   reset: async () => {
+    if (!DEMO_LOOP_MODE) {
+      stopBackendLoop();
+    }
     await get().init();
   },
   setSpeed: (s) => set({ speed: s }),
@@ -687,6 +938,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
     entryPoint: null, 
     running: false,
     trucks: [],
+    blockedCells: [],
     zones: [],
     piles: [],
     grid: createGrid() // empty grid to start
@@ -716,6 +968,11 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
     const state = get();
     if (!state.running) return;
 
+    if (!DEMO_LOOP_MODE) {
+      // Backend-driven mode: UI reflects backend state only.
+      return;
+    }
+
     const { grid, zones, trucks, metrics, speed, currentZoneIndex } = state;
     const newTrucks = trucks.map(t => ({ ...t }));
     let newDumps = 0;
@@ -732,6 +989,8 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
 
       switch (truck.state) {
         case 'idle': {
+            truck.waitingSteps = 0;
+            truck.deadlocked = false;
             if (DEMO_LOOP_MODE) {
               const demoTarget = getDemoDumpTarget(truck, zones, state.piles, newTrucks, state.yardPolygon);
               truck.targetX = demoTarget.x;
@@ -747,11 +1006,15 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         }
 
         case 'requesting_dump': {
+          truck.waitingSteps = 0;
+          truck.deadlocked = false;
             // Waiting for backend API to respond. Do nothing.
             break;
         }
 
         case 'moving_to_dump': {
+          truck.waitingSteps = 0;
+          truck.deadlocked = false;
             if (!DEMO_LOOP_MODE) {
               const avoid = avoidCollisions(truck, newTrucks);
               if (avoid.stop) {
@@ -782,10 +1045,12 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         }
 
         case 'dumping': {
+          truck.waitingSteps = 0;
+          truck.deadlocked = false;
           truck.dumpTimer -= speed;
           if (truck.dumpTimer <= 0) {
-            const isSmall = truck.type === 'small';
-            const radius = Math.max((DEFAULT_CONFIG.yardWidth / DEFAULT_CONFIG.gridCols) * (isSmall ? 0.3 : 0.6), 4);
+            const radius = getDumpRadiusForTruck(truck);
+            applyDumpToGrid(grid, { x: truck.targetX, y: truck.targetY }, truck, state.scenario);
             state.piles.push({ x: truck.targetX, y: truck.targetY, radius });
             
             truck.dumpCount++;
@@ -813,11 +1078,15 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         }
 
         case 'requesting_return': {
+          truck.waitingSteps = 0;
+          truck.deadlocked = false;
             // Waiting for backend API to respond. Do nothing.
             break;
         }
 
         case 'returning': {
+          truck.waitingSteps = 0;
+          truck.deadlocked = false;
           if (!DEMO_LOOP_MODE) {
             const avoid = avoidCollisions(truck, newTrucks);
             if (avoid.stop) {
@@ -847,12 +1116,41 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         }
 
         case 'waiting': {
+          truck.waitingSteps += 1;
+          if (truck.waitingSteps > DEADLOCK_WAIT_STEPS) {
+            truck.deadlocked = true;
+          }
           truck.waitTimer -= speed;
           if (truck.waitTimer <= 0) {
             truck.state = 'idle';
+            truck.waitingSteps = 0;
+            truck.deadlocked = false;
           }
           break;
         }
+      }
+    }
+
+    const deadlockedTrucks = newTrucks.filter(t => t.state === 'waiting' && t.waitingSteps > DEADLOCK_WAIT_STEPS);
+    if (deadlockedTrucks.length > 0) {
+      const lowestPriorityTruck = deadlockedTrucks.reduce((lowest, candidate) => {
+        return deadlockPriority(candidate) < deadlockPriority(lowest) ? candidate : lowest;
+      });
+
+      lowestPriorityTruck.deadlocked = true;
+
+      if (!DEMO_LOOP_MODE) {
+        releaseReservation(lowestPriorityTruck.id);
+        lowestPriorityTruck.state = 'requesting_dump';
+        lowestPriorityTruck.waitTimer = 0;
+        lowestPriorityTruck.waitingSteps = 0;
+        lowestPriorityTruck.deadlocked = false;
+        requestDump(lowestPriorityTruck.id, lowestPriorityTruck.x, lowestPriorityTruck.y, lowestPriorityTruck.assignedZone);
+      } else {
+        lowestPriorityTruck.state = 'idle';
+        lowestPriorityTruck.waitTimer = 0;
+        lowestPriorityTruck.waitingSteps = 0;
+        lowestPriorityTruck.deadlocked = false;
       }
     }
 
@@ -862,8 +1160,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
        for (const cell of row) {
           if (cell.zoneId !== -1) {
              totalCells++;
-             const isFilled = state.piles.some(p => distance(p, cell) <= p.radius);
-             if (isFilled) filledCells++;
+           if (cell.filled || cell.height > 0) filledCells++;
           }
        }
     }
@@ -895,6 +1192,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
       avgSpacing: 1.0,
       packingDensity: Math.round(density * 10) / 10,
       densityHistory: [...metrics.densityHistory, Math.round(density * 10) / 10].slice(-60),
+      spacingHistory: [...(metrics.spacingHistory ?? []), 1.0].slice(-60),
       zoneDumps: zones.map(z => z.dumpCount),
       timeSteps: metrics.timeSteps + 1,
       maxPeakDistance: avgPeakDistance,

@@ -6,7 +6,7 @@ import { ZONE_COLORS, ZONE_BORDER_COLORS, YARD_POLYGON, DEFAULT_CONFIG, ENTRY_PO
 const Canvas2D: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const { 
-    grid, zones, trucks, showHeatmap, tick, piles,
+    grid, zones, trucks, blockedCells, showHeatmap, tick, piles,
     isDrawing, polygonVertices, settingEntryPoint, entryPoint, yardPolygon,
     addPolygonVertex, setEntryPoint
   } = useSimulationStore();
@@ -100,35 +100,44 @@ const Canvas2D: React.FC = () => {
       ctx.restore();
     }
 
-    // Draw truck paths
+    // Debug: draw blocked reservation cells (red)
+    for (const cell of blockedCells) {
+      ctx.beginPath();
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.5)';
+      ctx.arc(cell.x, cell.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Debug: draw planned paths (blue)
     for (const truck of trucks) {
-      if (truck.path && truck.path.length >= 2 && (truck.state === 'moving_to_dump' || truck.state === 'returning')) {
+      if (truck.path && truck.path.length >= 2) {
         ctx.beginPath();
         ctx.moveTo(truck.path[0].x, truck.path[0].y);
         for (let i = 1; i < truck.path.length; i++) {
           ctx.lineTo(truck.path[i].x, truck.path[i].y);
         }
-        ctx.strokeStyle = truck.state === 'moving_to_dump' ? 'hsla(48, 96%, 53%, 0.4)' : 'hsla(215, 16%, 47%, 0.3)';
-        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(37, 99, 235, 0.9)';
+        ctx.lineWidth = 2;
         ctx.setLineDash([3, 3]);
         ctx.stroke();
         ctx.setLineDash([]);
       }
     }
 
-    // Highlight target cells
+    // Debug: draw truck targets (green)
     for (const truck of trucks) {
-      if (truck.targetCell && truck.state === 'moving_to_dump') {
-        const tc = grid[truck.targetCell.row]?.[truck.targetCell.col];
-        if (tc) {
-          const cx = DEFAULT_CONFIG.yardPadding + tc.col * cellW;
-          const cy = DEFAULT_CONFIG.yardPadding + tc.row * cellH;
-          ctx.fillStyle = 'hsla(48, 96%, 53%, 0.3)';
-          ctx.fillRect(cx, cy, cellW, cellH);
-          ctx.strokeStyle = '#FACC15';
-          ctx.lineWidth = 2;
-          ctx.strokeRect(cx, cy, cellW, cellH);
-        }
+      const hasTarget = Number.isFinite(truck.targetX) && Number.isFinite(truck.targetY);
+      if (hasTarget && (truck.state === 'moving_to_dump' || truck.state === 'requesting_dump')) {
+        ctx.beginPath();
+        ctx.fillStyle = 'rgba(34, 197, 94, 0.85)';
+        ctx.arc(truck.targetX, truck.targetY, 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.strokeStyle = 'rgba(22, 163, 74, 0.95)';
+        ctx.lineWidth = 2;
+        ctx.arc(truck.targetX, truck.targetY, 8, 0, Math.PI * 2);
+        ctx.stroke();
       }
     }
 
@@ -137,9 +146,8 @@ const Canvas2D: React.FC = () => {
       const tx = truck.x;
       const ty = truck.y;
       
-      const isSmall = truck.type === 'small';
-      const width = isSmall ? 8 : 12;
-      const length = isSmall ? 16 : 24;
+      const width = Math.max(8, Math.min(14, truck.model.width_m * 1.25));
+      const length = Math.max(14, Math.min(28, truck.model.length_m * 1.45));
 
       ctx.save();
       ctx.translate(tx, ty);
@@ -247,7 +255,7 @@ const Canvas2D: React.FC = () => {
       ctx.fillText('Click inside the yard to set the Entry Point.', W / 2, 30);
     }
 
-  }, [grid, zones, trucks, showHeatmap, tick, piles, isDrawing, polygonVertices, settingEntryPoint, entryPoint, yardPolygon]);
+  }, [grid, zones, trucks, blockedCells, showHeatmap, tick, piles, isDrawing, polygonVertices, settingEntryPoint, entryPoint, yardPolygon]);
 
   useEffect(() => {
     draw();

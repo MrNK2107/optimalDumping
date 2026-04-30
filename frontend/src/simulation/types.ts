@@ -3,6 +3,34 @@ export interface Point {
   y: number;
 }
 
+export type MaterialType = 'rock' | 'sand' | 'clay' | 'ore';
+
+export interface MaterialProfile {
+  type: MaterialType;
+  spreadFactor: number;
+  angleOfReposeDeg: number;
+  materialMoisturePct: number;
+}
+
+export interface SlopeLimits {
+  maxCellSlope: number;
+  maxAverageSlope: number;
+}
+
+export interface WeatherConfig {
+  rainIntensity: number;
+  windSpeed: number;
+  windDirectionDeg: number;
+  visibilityM: number;
+}
+
+export interface ScenarioConfig {
+  dumpPolygon: Point[];
+  material: MaterialProfile;
+  slopeLimits: SlopeLimits;
+  weather: WeatherConfig;
+}
+
 export interface GridCell {
   row: number;
   col: number;
@@ -24,6 +52,16 @@ export interface FleetConfig {
   large: number;
 }
 
+export interface TruckModelSpec {
+  model_name: string;
+  payload_tonnes: number;
+  width_m: number;
+  length_m: number;
+  turning_radius_m: number;
+  pile_length_m: number;
+  pile_width_m: number;
+}
+
 export interface Zone {
   id: number;
   center: Point;
@@ -35,7 +73,8 @@ export type TruckState = 'idle' | 'requesting_dump' | 'moving_to_dump' | 'dumpin
 export interface Truck {
   id: number;
   label: string;
-  type: 'small' | 'large';
+  modelName: string;
+  model: TruckModelSpec;
   x: number;
   y: number;
   angle: number;
@@ -51,6 +90,8 @@ export interface Truck {
   path: Point[] | null;
   pathIndex: number;
   waitTimer: number;
+  waitingSteps: number;
+  deadlocked: boolean;
   dumpTimer: number;
   color: string;
   zoneName: string;
@@ -62,6 +103,7 @@ export interface SimMetrics {
   avgSpacing: number;
   packingDensity: number;
   densityHistory: number[];
+  spacingHistory: number[];
   zoneDumps: number[];
   timeSteps: number;
   maxPeakDistance?: number;
